@@ -1,0 +1,220 @@
+"""Galaxy Zoo DECaLS (GZD-5): DECaLS DR5 galaxies with volunteer morphology votes.
+
+The catalogue and 424 px JPEGs come from Mike Walmsley's ``galaxy-datasets`` package (the
+same data Zoobot is trained on). Each galaxy has raw *vote counts* for 10 questions of the
+Galaxy Zoo decision tree. Counts are kept, not just fractions: a fraction from 3 volunteers is
+far noisier than one from 40, and the probes weight their loss by the number of votes.
+
+``prepare`` produces, under ``<data root>/gz_decals_<size>/``:
+
+- ``catalog.parquet`` — one row per galaxy (row index = image index): id, RA/Dec, vote
+  counts, our split, and whether it is a Galaxy10 test galaxy (the leakage flag);
+- ``shards/`` — JPEG tar shards, the portable copy to publish as a Kaggle Dataset / HF Hub;
+- ``images.npy`` — the decoded uint8 memmap used for training (rebuilt per session).
+
+Splits: the package's official test set stays our test set; its train set is divided 90/10
+into train/val by a hash of sky position, so the split never moves as the catalogue grows.
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import numpy as np
+
+from ..paths import ensure_free, locate, scratch_root
+from .arrays import MemmapImages, load_resized, shards_to_memmap, write_shards
+from .crossmatch import leakage_mask
+from .splits import hash_split, load_splits, save_splits
+
+# The GZD-5 decision tree, copied from galaxy_datasets.shared.label_metadata so the schema is
+# fixed in this repo even if the package changes.
+QUESTIONS: dict[str, list[str]] = {
+    "smooth-or-featured-dr5": ["_smooth", "_featured-or-disk", "_artifact"],
+    "disk-edge-on-dr5": ["_yes", "_no"],
+    "has-spiral-arms-dr5": ["_yes", "_no"],
+    "bar-dr5": ["_strong", "_weak", "_no"],
+    "bulge-size-dr5": ["_dominant", "_large", "_moderate", "_small", "_none"],
+    "how-rounded-dr5": ["_round", "_in-between", "_cigar-shaped"],
+    "edge-on-bulge-dr5": ["_boxy", "_none", "_rounded"],
+    "spiral-winding-dr5": ["_tight", "_medium", "_loose"],
+    "spiral-arm-count-dr5": ["_1", "_2", "_3", "_4", "_more-than-4", "_cant-tell"],
+    "merging-dr5": ["_none", "_minor-disturbance", "_major-disturbance", "_merger"],
+}
+ANSWER_COLUMNS = [q + a for q, answers in QUESTIONS.items() for a in answers]
+# Optional catalogue columns kept when present (used later for photo-z and colour modes).
+EXTRA_COLUMNS = ["iauname", "redshift", "mag_g", "mag_r", "mag_z", "petro_th50", "elpetro_absmag_r"]
+SPLIT_FRACTIONS = {"train": 0.9, "val": 0.1}
+
+
+def question_slices() -> list[tuple[str, slice]]:
+    """``[(question, slice into ANSWER_COLUMNS)]`` in schema order."""
+    out, start = [], 0
+    for q, answers in QUESTIONS.items():
+        out.append((q, slice(start, start + len(answers))))
+        start += len(answers)
+    return out
+
+
+def vote_fractions(counts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Counts ``(N, A)`` → ``(fractions (N, A), totals (N, Q))``.
+
+    A question nobody answered (it was never reached in the tree) gets NaN fractions and a
+    total of 0, so it is excluded from losses and metrics rather than treated as "all no".
+    """
+    counts = np.nan_to_num(np.asarray(counts, dtype=np.float64))
+    fractions = np.full_like(counts, np.nan)
+    totals = np.zeros((len(counts), len(QUESTIONS)))
+    for qi, (_, sl) in enumerate(question_slices()):
+        t = counts[:, sl].sum(axis=1)
+        totals[:, qi] = t
+        ok = t > 0
+        fractions[ok, sl] = counts[ok, sl] / t[ok, None]
+    return fractions, totals
+
+
+def prepared_dir(size: int) -> Path:
+    """An attached/saved prepared copy if one exists, else where to create it."""
+    return locate(f"gz_decals_{size}", "splits.json")
+
+
+def memmap_path(size: int) -> Path:
+    """The decoded training array lives in scratch (~12 GB at 128 px for ~250k galaxies)."""
+    return scratch_root() / f"gz_decals_{size}" / "images.npy"
+
+
+RAW_DOWNLOAD_GB = 26  # 11.2 GB archive + ~11 GB unpacked + headroom
+
+
+def fetch_catalog(raw_root: Path | None = None, download: bool = True):
+    """Download (once) and return the combined catalogue as a pandas DataFrame."""
+    import pandas as pd
+    from galaxy_datasets import gz_decals_5  # pip install 'galaxy-atlas[data]'
+
+    raw_root = Path(raw_root or scratch_root() / "gz_decals_raw")
+    raw_root.mkdir(parents=True, exist_ok=True)
+    if download:
+        ensure_free(raw_root, RAW_DOWNLOAD_GB, "the Galaxy Zoo DECaLS download")
+    parts = []
+    for official, train in (("train", True), ("test", False)):
+        cat, _ = gz_decals_5(root=str(raw_root), train=train, download=download)
+        cat = cat.copy()
+        cat["official_split"] = official
+        parts.append(cat)
+        download = False  # the first call fetches everything
+    cat = pd.concat(parts, ignore_index=True)
+    missing = [c for c in ["ra", "dec", "file_loc", *ANSWER_COLUMNS] if c not in cat.columns]
+    if missing:
+        raise KeyError(f"catalogue lacks expected columns: {missing[:5]}...")
+    return cat
+
+
+def galaxy10_test_flags(ra: np.ndarray, dec: np.ndarray, galaxy10_size: int = 128) -> np.ndarray:
+    """``True`` where a galaxy is (within 1") a Galaxy10 *test* galaxy. Needs Galaxy10 prepared."""
+    from . import galaxy10
+
+    root = galaxy10.prepared_dir(galaxy10_size)
+    meta = np.load(root / "meta.npz")
+    test = load_splits(root / "splits.json")["test"]
+    return ~leakage_mask(ra, dec, meta["ra"][test], meta["dec"][test], radius_arcsec=1.0)
+
+
+def prepare(
+    size: int = 128,
+    download: bool = True,
+    shard_size: int = 10_000,
+    build_memmap: bool = True,
+    raw_root: Path | None = None,
+    cleanup_raw: bool = True,
+) -> Path:
+    """Build catalogue, splits, shards (and optionally the memmap). Each step is skipped when
+    its output already exists, so a rerun after a dropped session continues where it stopped.
+
+    Catalogue, splits and shards go to the saved folder (~2-3 GB); the raw download and the
+    memmap go to scratch, and the raw download is deleted once the shards are complete."""
+    import pandas as pd
+    from tqdm import tqdm
+
+    out = prepared_dir(size)
+    out.mkdir(parents=True, exist_ok=True)
+    cat_path = out / "catalog.parquet"
+
+    if not cat_path.exists():
+        raw = fetch_catalog(raw_root, download)
+        id_col = "id_str" if "id_str" in raw.columns else "iauname"
+        keep = [id_col, "ra", "dec", "official_split", "file_loc", *ANSWER_COLUMNS]
+        keep += [c for c in EXTRA_COLUMNS if c in raw.columns and c not in keep]
+        cat = raw[keep].rename(columns={id_col: "id"}).reset_index(drop=True)
+        cat[ANSWER_COLUMNS] = cat[ANSWER_COLUMNS].fillna(0).astype("float32")
+        try:
+            cat["in_galaxy10_test"] = galaxy10_test_flags(cat["ra"].to_numpy(), cat["dec"].to_numpy())
+        except FileNotFoundError:
+            print("[gz_decals] Galaxy10 not prepared yet; leakage flags will be added later")
+        cat.to_parquet(cat_path)
+    cat = pd.read_parquet(cat_path)
+    n = len(cat)
+
+    splits_path = out / "splits.json"
+    if not splits_path.exists():
+        is_test = (cat["official_split"] == "test").to_numpy()
+        tv = hash_split(cat["ra"].to_numpy(), cat["dec"].to_numpy(), SPLIT_FRACTIONS)
+        splits = {
+            "train": np.nonzero(~is_test & (tv == "train"))[0],
+            "val": np.nonzero(~is_test & (tv == "val"))[0],
+            "test": np.nonzero(is_test)[0],
+        }
+        save_splits(splits, splits_path)
+
+    shard_dir = out / "shards"
+    expected = -(-n // shard_size)
+    if len(list(shard_dir.glob("shard-*.tar"))) < expected:
+        for stale in shard_dir.glob("shard-*"):
+            stale.unlink()
+        files = cat["file_loc"].tolist()
+        images = (load_resized(f, size) for f in tqdm(files, desc="sharding", mininterval=30))
+        write_shards(images, shard_dir, shard_size=shard_size)
+
+    raw_dir = Path(raw_root or scratch_root() / "gz_decals_raw")
+    if cleanup_raw and raw_dir.exists():
+        shutil.rmtree(raw_dir, ignore_errors=True)  # shards are complete; free ~22 GB
+
+    if build_memmap:
+        shards_to_memmap(shard_dir, memmap_path(size), n, size)
+    print(f"[gz_decals] {n} galaxies ready in {out}")
+    return out
+
+
+def add_leakage_flags(size: int = 128) -> int:
+    """Add (or refresh) the ``in_galaxy10_test`` column after Galaxy10 has been prepared.
+
+    Returns how many GZ galaxies are Galaxy10 test galaxies."""
+    import pandas as pd
+
+    path = prepared_dir(size) / "catalog.parquet"
+    cat = pd.read_parquet(path)
+    cat["in_galaxy10_test"] = galaxy10_test_flags(cat["ra"].to_numpy(), cat["dec"].to_numpy())
+    cat.to_parquet(path)
+    return int(cat["in_galaxy10_test"].sum())
+
+
+class GZDecals(MemmapImages):
+    """GZD-5 images with vote counts/fractions available as attributes.
+
+    ``targets`` is left empty: SSL needs no labels, and the probes work on saved embeddings,
+    looking labels up by the index each batch returns.
+    """
+
+    def __init__(self, size: int = 128, split: str | None = None, root: Path | None = None):
+        import pandas as pd
+
+        root = Path(root) if root else prepared_dir(size)
+        self.catalog = pd.read_parquet(root / "catalog.parquet")
+        images = shards_to_memmap(root / "shards", memmap_path(size), len(self.catalog), size)
+        self.counts = self.catalog[ANSWER_COLUMNS].to_numpy(np.float32)
+        self.fractions, self.totals = vote_fractions(self.counts)
+        self.ra = self.catalog["ra"].to_numpy()
+        self.dec = self.catalog["dec"].to_numpy()
+        self.splits = load_splits(root / "splits.json")
+        indices = self.splits[split] if split else None
+        super().__init__(images, indices=indices, targets=None)

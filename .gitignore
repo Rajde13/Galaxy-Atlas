@@ -9,12 +9,13 @@ dist/
 .pytest_cache/
 .ruff_cache/
 
-# Data, checkpoints and outputs never go in git (they live on Kaggle Datasets / HF Hub)
-data/
-checkpoints/
-outputs/
-runs/
-wandb/
+# Data, checkpoints and outputs never go in git (they live on Kaggle Datasets / HF Hub).
+# Anchored with a leading "/": a bare "data/" also matched the code folder galaxy_atlas/data/.
+/data/
+/checkpoints/
+/outputs/
+/runs/
+/wandb/
 *.h5
 *.hdf5
 *.tar
