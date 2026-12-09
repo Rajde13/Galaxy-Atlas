@@ -1,7 +1,7 @@
 # Shared defaults for every run. Files starting with "_" are bases, not runs.
 seed: 0
 hub:
-  repo: null            # e.g. "<your-hf-user>/galaxy-atlas-checkpoints"; null = local checkpoints only
+  repo: RAJDIIII/galaxy-atlas-checkpoints   # private model repo; created on first upload
 train:
   batch_size: 256
   num_workers: 2        # Kaggle and Colab give 2-4 CPU cores

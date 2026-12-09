@@ -19,25 +19,39 @@ same galaxies in real cosmic space (sky position + redshift).
 | 3 | Frozen baselines: DINOv2 S/B, Zoobot (reference), random ResNet-50 (floor) | code done; first Kaggle run next |
 | 4-9 | SSL training, downstream models, 3D atlas, 1M scale-up, deploy | planned |
 
-## First Kaggle session (Phase 3 baselines)
+## First Kaggle session: data preparation (uses no GPU hours)
 
-In [notebooks/run.ipynb](notebooks/run.ipynb), run these commands one after another (set `COMMAND`,
-run cells 4 onward). Order matters: Galaxy10 must exist before GZ DECaLS so the leakage flags
-are computed.
+1. Kaggle → *Create → New Notebook* → *File → Import Notebook → GitHub*, open
+   `Rajde13/Galaxy-Atlas` → `notebooks/run.ipynb`.
+2. Right-hand panel → *Session options*: **Accelerator: None** (CPU only, so no GPU quota is
+   used), **Internet: On**. Check that both Secrets are attached.
+3. Quick check: *Run All* with `COMMANDS = ["where"]`. It prints the folders and free disk
+   space, and cell 2 should print `{'HF_TOKEN': True, 'WANDB_API_KEY': True}`.
+4. Set (Galaxy10 must come first, so the leakage flags get computed):
+   ```python
+   COMMANDS = [
+       "where",
+       "prepare-galaxy10 --size 128",
+       "prepare-gz-decals --size 128 --no-memmap",
+   ]
+   ```
+   then *Save Version → Save & Run All (Commit)*. Kaggle runs it in the background (up to
+   12 h; you can close the browser) and keeps `/kaggle/working/data` (~3 GB) as the output.
+   The Galaxy Zoo step downloads 11.2 GB and resizes ~250k images: expect a few hours.
+5. When the version finishes, open it → *Output* → *New Dataset*, name it e.g.
+   `galaxy-atlas-data`. In every later notebook, *Add Input* → that dataset: the code finds it
+   under `/kaggle/input` automatically and never downloads again.
+6. If it fails, open the version's *Logs* and send me the end of the log.
 
+Next, the GPU baselines (Accelerator: **GPU T4 x2**, about 1.5 GPU-hours):
+```python
+COMMANDS = [
+    "embed --encoder dinov2_vits14 --dataset galaxy10",
+    "evaluate --encoder dinov2_vits14 --dataset galaxy10",
+    # ... the same for dinov2_vitb14, zoobot_convnext_nano, random_resnet50, and gz_decals
+    "report",
+]
 ```
-prepare-galaxy10 --size 128
-prepare-gz-decals --size 128
-embed --encoder dinov2_vits14 --dataset galaxy10
-embed --encoder dinov2_vits14 --dataset gz_decals
-evaluate --encoder dinov2_vits14 --dataset galaxy10
-evaluate --encoder dinov2_vits14 --dataset gz_decals
-report
-```
-
-Repeat the embed/evaluate lines for `dinov2_vitb14`, `zoobot_convnext_nano` and
-`random_resnet50`. Afterwards, save `/kaggle/working/data/gz_decals_128/shards` and the
-`catalog.parquet` as a Kaggle Dataset, so later sessions attach it instead of downloading again.
 
 ## Quick start (laptop)
 

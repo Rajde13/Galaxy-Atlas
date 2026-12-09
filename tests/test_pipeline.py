@@ -90,8 +90,16 @@ def test_full_pipeline(data_root, tmp_path, monkeypatch):
     cat = fake_gz_catalog(tmp_path, g10_ra, g10_dec)
     monkeypatch.setattr(gzdecals, "fetch_catalog", lambda *a, **k: cat)
 
+    from galaxy_atlas.paths import scratch_root
+
+    raw = scratch_root() / "gz_decals_raw"
+    raw.mkdir(parents=True)
+    (raw / "archive.tar.gz").write_bytes(b"x")  # stands in for the 11 GB download
     out = gzdecals.prepare(size=32, shard_size=64)
     assert len(list((out / "shards").glob("shard-*.tar"))) == 5  # ceil(300 / 64)
+    assert not raw.exists()  # raw download removed once shards are complete
+    assert gzdecals.memmap_path(32).exists()  # training array in scratch...
+    assert not (out / "images.npy").exists()  # ...not in the 20 GB saved folder
     ds = gzdecals.GZDecals(size=32)
     assert len(ds) == 300 and ds[0][0].shape == (3, 32, 32)
 

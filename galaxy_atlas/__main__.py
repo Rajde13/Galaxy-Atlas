@@ -91,9 +91,14 @@ def main(argv: list[str] | None = None) -> None:
 
         print(write(results_dir(), args.out, Path(args.out).with_suffix(".csv")))
     elif args.command == "where":
-        from .paths import data_root, platform
+        import shutil
 
-        print(f"platform={platform()} data_root={data_root()}")
+        from .paths import data_root, platform, scratch_root
+
+        print(f"platform: {platform()}")
+        for label, root in (("saved  ", data_root()), ("scratch", scratch_root())):
+            free = shutil.disk_usage(root).free / 1e9
+            print(f"{label} {root}  ({free:.0f} GB free)")
 
 
 if __name__ == "__main__":
