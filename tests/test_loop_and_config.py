@@ -145,3 +145,22 @@ def test_failed_sync_does_not_crash(tmp_path):
 
     Checkpointer(tmp_path, sync=broken).save({"step": 1}, 1)
     assert (tmp_path / "step_000000001.pt").exists()
+
+
+def test_sync_is_throttled_but_final_always_syncs(tmp_path):
+    synced = []
+    ck = Checkpointer(tmp_path, every_minutes=0, sync=synced.append, sync_every_minutes=60)
+    ck.save({"step": 1}, 1)  # within the first hour: local only
+    ck.save({"step": 2}, 2)
+    ck.save({"step": 3}, 3, final=True)
+    assert [p.stem for p in synced] == ["step_000000003"]
+
+
+def test_session_time_limit_stops_cleanly_and_resumes(tmp_path):
+    t = _make(tmp_path, max_steps=60, every_minutes=1e9)
+    t.cfg.max_session_hours = 0.0  # already past the limit at the first check (step 20)
+    assert t.fit() == 20
+    t2 = _make(tmp_path, max_steps=60, every_minutes=1e9)
+    t2.cfg.max_session_hours = None
+    assert t2.resume() and t2.step == 20
+    assert t2.fit() == 60

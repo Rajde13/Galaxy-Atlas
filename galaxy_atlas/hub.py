@@ -20,20 +20,50 @@ def _api():
 
 
 def push_checkpoint_fn(repo_id: str, run_name: str) -> Callable[[Path], None]:
-    """Return a ``Checkpointer.sync`` callback that uploads to ``<repo>/<run_name>/latest.pt``."""
+    """Return a ``Checkpointer.sync`` callback that uploads to ``<repo>/<run_name>/latest.pt``.
+
+    After each upload, older versions of that file are **permanently deleted** from the repo.
+    A Hub repo is a git repo: overwriting ``latest.pt`` otherwise keeps every old copy in its
+    history (a ResNet-50 checkpoint is ~300 MB, so one run would pile up ~10 GB) until the free
+    private-storage limit stops uploads. With the clean-up, each run occupies one checkpoint.
+    Nothing here can incur a charge; a free account is never billed, only limited.
+    """
     api = _api()
     api.create_repo(repo_id, repo_type="model", private=True, exist_ok=True)
+    path_in_repo = f"{run_name}/latest.pt"
 
     def push(path: Path) -> None:
         api.upload_file(
             path_or_fileobj=str(path),
-            path_in_repo=f"{run_name}/latest.pt",
+            path_in_repo=path_in_repo,
             repo_id=repo_id,
             repo_type="model",
             commit_message=f"{run_name}: {path.stem}",
         )
+        try:
+            delete_old_versions(api, repo_id, path_in_repo)
+        except Exception as exc:  # clean-up is best effort; the upload itself succeeded
+            print(f"[hub] could not delete old versions of {path_in_repo}: {exc}")
 
     return push
+
+
+def delete_old_versions(api, repo_id: str, path_in_repo: str) -> int:
+    """Permanently delete stored versions of ``path_in_repo`` other than the current one.
+
+    Returns how many were deleted."""
+    (info,) = api.get_paths_info(repo_id, [path_in_repo], repo_type="model")
+    current = info.lfs.sha256 if getattr(info, "lfs", None) else None
+    if current is None:
+        return 0
+    old = [
+        f
+        for f in api.list_lfs_files(repo_id, repo_type="model")
+        if f.filename == path_in_repo and current not in (f.file_oid, f.oid)
+    ]
+    if old:
+        api.permanently_delete_lfs_files(repo_id, old, rewrite_history=True, repo_type="model")
+    return len(old)
 
 
 def pull_checkpoint(repo_id: str, run_name: str, into: str | Path) -> Path | None:

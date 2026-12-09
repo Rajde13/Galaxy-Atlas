@@ -115,13 +115,16 @@ class Checkpointer:
         every_minutes: float = 20.0,
         keep: int = 2,
         sync: Callable[[Path], None] | None = None,
+        sync_every_minutes: float = 60.0,
     ):
         self.dir = Path(directory)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.every_s = every_minutes * 60.0
         self.keep = keep
         self.sync = sync
+        self.sync_every_s = sync_every_minutes * 60.0
         self._last = time.monotonic()
+        self._last_sync = time.monotonic()
 
     def paths(self) -> list[Path]:
         return sorted(self.dir.glob("step_*.pt"), key=lambda p: int(p.stem.split("_")[1]))
@@ -133,7 +136,9 @@ class Checkpointer:
     def due(self) -> bool:
         return time.monotonic() - self._last >= self.every_s
 
-    def save(self, state: dict, step: int) -> Path:
+    def save(self, state: dict, step: int, final: bool = False) -> Path:
+        """Write a checkpoint locally; copy it off the machine (``sync``) at most every
+        ``sync_every_minutes``, and always when ``final`` (end of run or of session)."""
         path = self.dir / f"step_{step:09d}.pt"
         tmp = path.with_suffix(".tmp")
         torch.save(state, tmp)
@@ -141,7 +146,9 @@ class Checkpointer:
         for old in self.paths()[: -self.keep]:
             old.unlink(missing_ok=True)
         self._last = time.monotonic()
-        if self.sync is not None:
+        sync_due = final or time.monotonic() - self._last_sync >= self.sync_every_s
+        if self.sync is not None and sync_due:
+            self._last_sync = time.monotonic()
             try:
                 self.sync(path)
             except Exception as exc:  # a failed upload must never kill training
@@ -173,6 +180,9 @@ class TrainConfig:
     keep_checkpoints: int = 2
     drop_last: bool = True
     devices: int = 1  # GPUs to use; >1 means a torchrun launch (Kaggle T4x2)
+    # Stop cleanly (final checkpoint + upload) before Kaggle's hard 12 h session limit;
+    # the next session resumes. None = no limit.
+    max_session_hours: float | None = 11.5
 
     @classmethod
     def from_dict(cls, d: dict) -> TrainConfig:
@@ -307,6 +317,9 @@ class Trainer:
     def fit(self) -> int:
         """Train until ``max_steps``; returns the final step. Call :meth:`resume` first."""
         self.model.train()
+        started = time.monotonic()
+        hours = self.cfg.max_session_hours
+        limit_s = float("inf") if hours is None else hours * 3600
         while self.step < self.cfg.max_steps:
             for batch in self._loader():
                 with torch.autocast(self.device.type, dtype=torch.float16, enabled=self.use_amp):
@@ -328,17 +341,28 @@ class Trainer:
                     if self.sched:
                         metrics["lr"] = self.sched.get_last_lr()[0]
                     self.log(metrics, self.step)
-                if dist.broadcast_flag(self.ckpt.due()):
+                # Collective checks only every 20 steps (same step on every rank): a broadcast
+                # per step would cost throughput on two GPUs for no benefit.
+                check = self.step % 20 == 0
+                if check and dist.broadcast_flag(self.ckpt.due()):
                     self._save()
                 if self.step >= self.cfg.max_steps:
                     break
-        self._save()
+                if check and dist.broadcast_flag(time.monotonic() - started > limit_s):
+                    if dist.is_main():
+                        print(
+                            f"[trainer] session time limit reached at step {self.step}; "
+                            "saving. Run the same command again to continue."
+                        )
+                    self._save(final=True)
+                    return self.step
+        self._save(final=True)
         return self.step
 
-    def _save(self) -> None:
+    def _save(self, final: bool = False) -> None:
         state = self.state_dict()  # collective under DDP: every rank must call it
         if dist.is_main():
-            self.ckpt.save(state, self.step)
+            self.ckpt.save(state, self.step, final=final)
         dist.barrier()
 
 
