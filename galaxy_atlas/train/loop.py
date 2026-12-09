@@ -13,6 +13,12 @@ checkpoint holds everything needed for a bit-exact resume on the same device:
 Checkpoints are written atomically (temp file, then rename), the newest ``keep`` are kept, and
 an optional ``sync`` callback (e.g. :func:`galaxy_atlas.hub.push_checkpoint`) copies each one
 off the machine so a new session can pull it back.
+
+Multi-GPU (Kaggle T4×2): when launched under ``torchrun`` (see :mod:`galaxy_atlas.train.dist`)
+the model is wrapped in DistributedDataParallel and each rank reads its own share of every
+global batch. ``batch_size`` is the *global* batch, so results do not depend on how many GPUs
+ran them. Only rank 0 logs and writes checkpoints; checkpoints hold every rank's RNG state, so
+a two-GPU run also resumes exactly.
 """
 
 from __future__ import annotations
@@ -28,18 +34,31 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset, Sampler
 
+from . import dist
+
 # --------------------------------------------------------------------------------------------
 # Data order
 # --------------------------------------------------------------------------------------------
 
 
 class ResumableSampler(Sampler[int]):
-    """Shuffles indices with a permutation fixed by ``(seed, epoch)``, starting at ``offset``."""
+    """Shuffles indices with a permutation fixed by ``(seed, epoch)``, starting at ``offset``.
 
-    def __init__(self, n: int, seed: int = 0, shuffle: bool = True):
+    With ``world_size > 1``, every rank draws the same permutation and takes every
+    ``world_size``-th index from ``offset + rank``. Rank r's j-th batch of ``B / world_size``
+    items then falls inside the global window ``[offset + j·B, offset + (j+1)·B)``, so the
+    ranks together see exactly the batches a single GPU would, and ``offset`` (a global
+    position) resumes all of them consistently.
+    """
+
+    def __init__(
+        self, n: int, seed: int = 0, shuffle: bool = True, rank: int = 0, world_size: int = 1
+    ):
         self.n = n
         self.seed = seed
         self.shuffle = shuffle
+        self.rank = rank
+        self.world_size = world_size
         self.epoch = 0
         self.offset = 0
 
@@ -51,12 +70,16 @@ class ResumableSampler(Sampler[int]):
             return np.arange(self.n)
         return np.random.default_rng((self.seed, epoch)).permutation(self.n)
 
+    def _remaining(self) -> int:
+        # Equal length on every rank, or one rank would wait forever for the others.
+        return (self.n - self.offset) // self.world_size * self.world_size
+
     def __iter__(self) -> Iterator[int]:
-        idx = self.permutation(self.epoch)[self.offset :]
-        return iter(idx.tolist())
+        idx = self.permutation(self.epoch)[self.offset : self.offset + self._remaining()]
+        return iter(idx[self.rank :: self.world_size].tolist())
 
     def __len__(self) -> int:
-        return self.n - self.offset
+        return self._remaining() // self.world_size
 
 
 # --------------------------------------------------------------------------------------------
@@ -149,6 +172,7 @@ class TrainConfig:
     checkpoint_every_minutes: float = 20.0
     keep_checkpoints: int = 2
     drop_last: bool = True
+    devices: int = 1  # GPUs to use; >1 means a torchrun launch (Kaggle T4x2)
 
     @classmethod
     def from_dict(cls, d: dict) -> TrainConfig:
@@ -164,6 +188,8 @@ class Trainer:
 
     The loss function owns everything model-specific (augmenting views, SimCLR/BYOL/DINO
     losses, EMA teacher updates through ``on_step``), so one loop serves every training run.
+    Under DDP, ``model`` is the wrapped module: the loss function must go through its
+    ``forward`` (not call sub-modules directly), or gradients will not be synchronised.
     """
 
     def __init__(
@@ -187,7 +213,12 @@ class Trainer:
         self.sched = scheduler
         self.cfg = cfg
         self.ckpt = checkpointer
+        if dist.under_launcher() and not dist.is_dist():
+            device = dist.init_from_env()  # join torchrun's process group first
+        self.rank, self.world = dist.rank(), dist.world_size()
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        if cfg.batch_size % self.world:
+            raise ValueError(f"batch_size {cfg.batch_size} not divisible by {self.world} GPUs")
         self.log = log or (
             lambda m, s: print(f"step {s}: " + ", ".join(f"{k}={v:.4g}" for k, v in m.items()))
         )
@@ -196,40 +227,57 @@ class Trainer:
         self.extra_state = extra_state or {}
         self.use_amp = cfg.amp and self.device.type == "cuda"
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.use_amp)
-        self.sampler = ResumableSampler(len(dataset), seed=cfg.seed)
+        self.sampler = ResumableSampler(
+            len(dataset), seed=cfg.seed, rank=self.rank, world_size=self.world
+        )
         self.step = 0
         self.model.to(self.device)
+        if self.world > 1:
+            ids = [self.device.index] if self.device.type == "cuda" else None
+            self.model = torch.nn.parallel.DistributedDataParallel(self.model, device_ids=ids)
+
+    @property
+    def module(self) -> torch.nn.Module:
+        """The bare model, without the DDP wrapper (what gets saved)."""
+        return self.model.module if self.world > 1 else self.model
 
     # -- state ------------------------------------------------------------------------------
 
     def state_dict(self) -> dict:
         return {
             "step": self.step,
-            "model": self.model.state_dict(),
+            "model": self.module.state_dict(),
             "optimizer": self.opt.state_dict(),
             "scheduler": self.sched.state_dict() if self.sched else None,
             "scaler": self.scaler.state_dict(),
-            "rng": _rng_state(),
+            "rng": dist.all_gather_object(_rng_state()),  # one entry per rank
             "extra": {k: v.state_dict() for k, v in self.extra_state.items()},
         }
 
     def load_state_dict(self, state: dict) -> None:
         self.step = state["step"]
-        self.model.load_state_dict(state["model"])
+        self.module.load_state_dict(state["model"])
         self.opt.load_state_dict(state["optimizer"])
         if self.sched and state["scheduler"] is not None:
             self.sched.load_state_dict(state["scheduler"])
         self.scaler.load_state_dict(state["scaler"])
         for k, v in self.extra_state.items():
             v.load_state_dict(state["extra"][k])
-        _set_rng_state(state["rng"])
+        rngs = state["rng"] if isinstance(state["rng"], list) else [state["rng"]]
+        if len(rngs) != self.world:
+            print(
+                f"[trainer] checkpoint has {len(rngs)} RNG states for {self.world} ranks: "
+                "resuming correctly, but not bit-exactly"
+            )
+        _set_rng_state(rngs[self.rank % len(rngs)])
 
     def resume(self) -> bool:
         state = self.ckpt.load_latest(map_location=self.device)
         if state is None:
             return False
         self.load_state_dict(state)
-        print(f"[trainer] resumed from step {self.step}")
+        if dist.is_main():
+            print(f"[trainer] resumed from step {self.step}")
         return True
 
     # -- loop -------------------------------------------------------------------------------
@@ -244,11 +292,11 @@ class Trainer:
         self.sampler.set_position(epoch, within * self.cfg.batch_size)
         # A private generator: creating a DataLoader otherwise draws from the global torch RNG,
         # which would make a resumed run's augmentations diverge from an uninterrupted one.
-        gen = torch.Generator().manual_seed(self.cfg.seed * 1_000_003 + epoch)
+        gen = torch.Generator().manual_seed(self.cfg.seed * 1_000_003 + epoch * 7919 + self.rank)
         return DataLoader(
             self.dataset,
             generator=gen,
-            batch_size=self.cfg.batch_size,
+            batch_size=self.cfg.batch_size // self.world,
             sampler=self.sampler,
             num_workers=self.cfg.num_workers,
             pin_memory=self.device.type == "cuda",
@@ -275,17 +323,23 @@ class Trainer:
                 self.step += 1
                 if self.on_step:
                     self.on_step(self.step)
-                if self.step % self.cfg.log_every == 0:
+                if self.step % self.cfg.log_every == 0 and dist.is_main():
                     metrics = {"loss": float(loss.detach()), **metrics}
                     if self.sched:
                         metrics["lr"] = self.sched.get_last_lr()[0]
                     self.log(metrics, self.step)
-                if self.ckpt.due():
-                    self.ckpt.save(self.state_dict(), self.step)
+                if dist.broadcast_flag(self.ckpt.due()):
+                    self._save()
                 if self.step >= self.cfg.max_steps:
                     break
-        self.ckpt.save(self.state_dict(), self.step)
+        self._save()
         return self.step
+
+    def _save(self) -> None:
+        state = self.state_dict()  # collective under DDP: every rank must call it
+        if dist.is_main():
+            self.ckpt.save(state, self.step)
+        dist.barrier()
 
 
 def seed_everything(seed: int) -> None:

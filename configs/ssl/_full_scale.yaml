@@ -1,4 +1,5 @@
-# Full-scale SSL runs on all ~300k Galaxy Zoo DECaLS galaxies at 128 px.
+# Full-scale SSL runs on all ~300k Galaxy Zoo DECaLS galaxies (stored at 128 px, trained at 112/96 px).
 inherit: ../_base.yaml
 data: {dataset: gz_decals, size: 128}
 augment: {kind: astro, out_size: 112}
+model: {init: imagenet}   # ImageNet start converges in fewer epochs

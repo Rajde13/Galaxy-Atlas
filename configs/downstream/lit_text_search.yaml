@@ -2,4 +2,4 @@
 inherit: ../_base.yaml
 model: {image_encoder: best_ssl, text_encoder: sentence-transformers/all-MiniLM-L6-v2, embed_dim: 256}
 train: {epochs: 20, batch_size: 512}
-compute: {platform: kaggle, gpu_hours: 6, tier: core}
+compute: {platform: kaggle, gpu_hours: 2, tier: core, week: 2}

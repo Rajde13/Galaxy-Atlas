@@ -1,0 +1,5 @@
+# Week 2: embed Galaxy10 + all ~300k GZ galaxies with each trained SSL encoder (S1-S3) so they
+# go through the evaluation protocol. ~0.5 h each on T4x2; missing from the first budget.
+inherit: ../_base.yaml
+encoders: [s1_simclr_r50, s2_byol_r50, s3_dino_vits16]
+compute: {platform: kaggle, gpu_hours: 1.5, tier: core, week: 2}

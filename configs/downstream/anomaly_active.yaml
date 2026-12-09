@@ -1,4 +1,4 @@
 inherit: ../_base.yaml
 scores: [knn_distance, isolation_forest, lof]
 active_learning: {rounds: 4, labels_per_round: 125, classes: [merger, ring, lens, artifact, normal]}
-compute: {platform: colab, gpu_hours: 1, tier: core}
+compute: {platform: colab, gpu_hours: 0.5, tier: core, week: 2}

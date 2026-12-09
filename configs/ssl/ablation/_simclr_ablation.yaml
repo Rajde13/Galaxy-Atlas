@@ -1,10 +1,11 @@
-# Phase 4 augmentation ablation: small and cheap so all six runs fit in ~9 GPU-hours.
+# Phase 4 augmentation ablation: small and cheap 6 variants x 3 seeds = ~9 GPU-hours.
 inherit: ../../_base.yaml
 method: simclr
 model: {backbone: resnet18, proj_dim: 128, temperature: 0.2}
-data: {dataset: gz_decals, size: 64, subset: 100000}
-train: {epochs: 50, batch_size: 512}
+data: {dataset: gz_decals, size: 64, subset: 50000}
+train: {epochs: 20, batch_size: 512}
+seeds: [0, 1, 2]
 augment:
   kind: astro
   out_size: 64
-compute: {platform: kaggle, gpu_hours: 1.5, tier: core}
+compute: {platform: kaggle, gpu_hours: 1.5, tier: core, week: 1}  # 3 seeds x 0.5 h

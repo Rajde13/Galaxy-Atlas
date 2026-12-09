@@ -5,6 +5,7 @@ hub:
 train:
   batch_size: 256
   num_workers: 2        # Kaggle and Colab give 2-4 CPU cores
+  devices: 2            # Kaggle T4x2: quota is charged per session hour, so use both GPUs
   amp: true
   log_every: 50
   checkpoint_every_minutes: 20

@@ -4,5 +4,5 @@ method: dino
 model: {backbone: dinov2_vits14, init: pretrained, out_dim: 16384, local_crops: 6, local_size: 56}
 augment: {out_size: 126}
 optim: {lr: 1.0e-4, weight_decay: 0.04}
-train: {epochs: 20, batch_size: 128}
-compute: {platform: colab, gpu_hours: 15, tier: stretch}
+train: {epochs: 10, batch_size: 128}
+compute: {platform: colab, gpu_hours: 6, tier: optional, week: {1: 3, 2: 3}}

@@ -2,4 +2,4 @@ inherit: _full_scale.yaml
 method: byol
 model: {backbone: resnet50, proj_dim: 256, ema_start: 0.996}
 train: {epochs: 100, batch_size: 256}
-compute: {platform: kaggle, gpu_hours: 22, tier: core}
+compute: {platform: kaggle, gpu_hours: 12, tier: core, week: 2}

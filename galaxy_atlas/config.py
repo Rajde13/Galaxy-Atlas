@@ -68,6 +68,28 @@ def parse_value(raw: str) -> Any:
     return value
 
 
+def expand_seeds(cfg: dict) -> list[dict]:
+    """One config per entry of ``seeds`` (e.g. the ablation's ``[0, 1, 2]``).
+
+    Each copy gets its own ``seed`` (top level and ``train.seed``) and, when there is more than
+    one, a ``_s<seed>`` name suffix, so every seed has its own checkpoints, W&B run and
+    results file. Without ``seeds`` the config is returned unchanged.
+    """
+    seeds = cfg.get("seeds")
+    if not seeds:
+        return [cfg]
+    out = []
+    for s in seeds:
+        c = copy.deepcopy(cfg)
+        c.pop("seeds")
+        c["seed"] = int(s)
+        c.setdefault("train", {})["seed"] = int(s)
+        if len(seeds) > 1:
+            c["name"] = f"{cfg['name']}_s{s}"
+        out.append(c)
+    return out
+
+
 def load_config(path: str | Path, overrides: Iterable[str] = ()) -> dict:
     cfg = _load(Path(path))
     for item in overrides:

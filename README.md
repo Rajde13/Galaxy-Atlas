@@ -5,13 +5,14 @@ self-supervised encoders trained with astronomy-aware augmentations. A second mo
 same galaxies in real cosmic space (sky position + redshift).
 
 - Original idea: [Galaxy_Atlas_Project.md](Galaxy_Atlas_Project.md)
-- Full project plan (phases, models, GPU budget): [docs/PLAN.md](docs/PLAN.md)
+- Full project plan (phases, models, two-week GPU schedule): [docs/PLAN.md](docs/PLAN.md)
+- GPU budget: 59 core GPU-hours = two weeks of Kaggle's quota; check with `python -m galaxy_atlas ledger`
 
 ## Status
 
 | Phase | What | State |
 |---|---|---|
-| 0 | Repo, configs, resumable training loop, compute ledger, Kaggle/Colab notebook | done |
+| 0 | Repo, configs, resumable training loop (DDP on Kaggle T4×2), compute ledger, Kaggle/Colab notebook | done |
 | 1 | Galaxy10 + GZ DECaLS loaders, JPEG shards, splits, crossmatch leakage guard | done (not yet run on real data) |
 | 1 | Astronomy augmentations (rotation, PSF, noise, dimming) | done |
 | 2 | Evaluation tests: kNN, linear probes, vote-fraction R², label efficiency, mAP@12, results table | done |

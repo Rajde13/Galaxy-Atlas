@@ -1,7 +1,7 @@
 inherit: _full_scale.yaml
 method: dino
-model: {backbone: vit_small_patch16, out_dim: 16384, local_crops: 6, local_size: 64}
-augment: {out_size: 128}
+model: {backbone: vit_small_patch16, out_dim: 16384, local_crops: 6, local_size: 48}
+augment: {out_size: 96}
 optim: {lr: 5.0e-4, weight_decay: 0.04}
 train: {epochs: 100, batch_size: 128}
-compute: {platform: kaggle, gpu_hours: 25, tier: core}
+compute: {platform: kaggle, gpu_hours: 15, tier: core, week: {1: 7.5, 2: 7.5}}

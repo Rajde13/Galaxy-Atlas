@@ -2,4 +2,4 @@
 inherit: ../_base.yaml
 encoders: [dinov2_vits14, dinov2_vitb14, zoobot_convnext_nano]
 data: {datasets: [galaxy10, gz_decals], size: 224}
-compute: {platform: kaggle, gpu_hours: 2, tier: core}
+compute: {platform: kaggle, gpu_hours: 1.5, tier: core, week: 1}

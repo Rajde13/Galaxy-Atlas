@@ -35,6 +35,28 @@ def test_inheritance_and_overrides():
     assert cfg["train"]["amp"] is False
 
 
+def test_ablation_seeds_expand_to_named_runs():
+    from galaxy_atlas.config import expand_seeds
+
+    runs = expand_seeds(load_config(CONFIGS / "ssl/ablation/a2_rot_flip.yaml"))
+    assert [r["name"] for r in runs] == ["a2_rot_flip_s0", "a2_rot_flip_s1", "a2_rot_flip_s2"]
+    assert [r["train"]["seed"] for r in runs] == [0, 1, 2]
+    assert all("seeds" not in r for r in runs)
+    single = load_config(CONFIGS / "ssl/s1_simclr_r50.yaml")
+    assert expand_seeds(single) == [single]
+
+
+def test_two_week_schedule_fits_the_kaggle_quota():
+    from galaxy_atlas.compute import over_quota, weekly
+
+    rows = collect(CONFIGS)
+    assert over_quota(rows) == []
+    weeks = weekly(rows)
+    core = [r for r in rows if r["tier"] == "core"]
+    assert all(r["weeks"] and max(r["weeks"]) <= 2 for r in core), "core runs must fit 2 weeks"
+    assert weeks[1]["kaggle"] + weeks[2]["kaggle"] <= 60
+
+
 def test_inheritance_loop_detected(tmp_path):
     (tmp_path / "a.yaml").write_text("inherit: b.yaml\n")
     (tmp_path / "b.yaml").write_text("inherit: a.yaml\n")

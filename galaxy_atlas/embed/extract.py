@@ -123,6 +123,10 @@ def extract(
     meta_path, emb_path = out_dir / "meta.json", out_dir / "embeddings.npy"
     dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     encoder.module.eval().to(dev)
+    # Both Kaggle T4s: inference needs no DDP, DataParallel splits each batch across GPUs.
+    net = encoder.module
+    if dev.type == "cuda" and torch.cuda.device_count() > 1:
+        net = torch.nn.DataParallel(encoder.module)
     n = len(dataset)
 
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
@@ -154,7 +158,7 @@ def extract(
             pos = start
             for images, _, _ in loader:
                 with torch.autocast(dev.type, dtype=torch.float16, enabled=use_amp):
-                    z = encoder(images.to(dev, non_blocking=True))
+                    z = net(encoder.preprocess(images.to(dev, non_blocking=True)))
                 emb[pos : pos + len(z)] = z.float().cpu().numpy().astype(np.float16)
                 pos += len(z)
                 bar.update(len(z))

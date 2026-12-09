@@ -1,4 +1,4 @@
 inherit: ../_base.yaml
 model: {inputs: [embedding, grz_mags], hidden: [512, 256], components: 5}
 train: {epochs: 50, batch_size: 1024}
-compute: {platform: colab, gpu_hours: 2, tier: core}
+compute: {platform: colab, gpu_hours: 0.5, tier: core, week: 2}
