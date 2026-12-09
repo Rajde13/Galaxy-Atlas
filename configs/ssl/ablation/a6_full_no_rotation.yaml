@@ -1,0 +1,3 @@
+# Leave-one-out: shows how much of the gain comes from rotation invariance alone.
+inherit: _simclr_ablation.yaml
+augment: {rotate: false, flip: true, psf: true, noise: true, dim: true}

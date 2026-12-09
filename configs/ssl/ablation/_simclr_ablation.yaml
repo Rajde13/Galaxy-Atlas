@@ -1,0 +1,10 @@
+# Phase 4 augmentation ablation: small and cheap so all six runs fit in ~9 GPU-hours.
+inherit: ../../_base.yaml
+method: simclr
+model: {backbone: resnet18, proj_dim: 128, temperature: 0.2}
+data: {dataset: gz_decals, size: 64, subset: 100000}
+train: {epochs: 50, batch_size: 512}
+augment:
+  kind: astro
+  out_size: 64
+compute: {platform: kaggle, gpu_hours: 1.5, tier: core}

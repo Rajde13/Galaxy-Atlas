@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Data, checkpoints and outputs never go in git (they live on Kaggle Datasets / HF Hub)
+data/
+checkpoints/
+outputs/
+runs/
+wandb/
+*.h5
+*.hdf5
+*.tar
+*.npy
+*.npz
+*.pt
+*.ckpt
+*.onnx
+*.faiss
+
+# Secrets
+.env
+*.token
+
+# Frontend
+web/node_modules/
+web/dist/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

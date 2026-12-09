@@ -1,0 +1,8 @@
+# Continued pre-training of DINOv2 ViT-S/14 on galaxies (does a little domain adaptation beat both?).
+inherit: _full_scale.yaml
+method: dino
+model: {backbone: dinov2_vits14, init: pretrained, out_dim: 16384, local_crops: 6, local_size: 56}
+augment: {out_size: 126}
+optim: {lr: 1.0e-4, weight_decay: 0.04}
+train: {epochs: 20, batch_size: 128}
+compute: {platform: colab, gpu_hours: 15, tier: stretch}

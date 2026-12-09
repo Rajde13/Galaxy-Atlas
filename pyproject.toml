@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "galaxy-atlas"
+version = "0.1.0"
+description = "Self-supervised galaxy embeddings and an interactive 3D atlas of ~1M galaxies"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "torch>=2.2",
+  "torchvision>=0.17",
+  "pyyaml>=6",
+  "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+data = ["h5py>=3.10", "pillow>=10", "webdataset>=0.2.86", "pyarrow>=15", "galaxy-datasets>=0.0.20"]
+astro = ["astropy>=6", "astroquery>=0.4.7"]
+train = ["timm>=1.0", "wandb>=0.17", "huggingface_hub>=0.23"]
+atlas = ["umap-learn>=0.5.6", "faiss-cpu>=1.8", "scikit-learn>=1.4"]
+api = ["fastapi>=0.111", "uvicorn>=0.30", "onnxruntime>=1.18"]
+dev = ["pytest>=8", "ruff>=0.5"]
+all = ["galaxy-atlas[data,astro,train,atlas,api]"]
+
+[project.scripts]
+galaxy-atlas = "galaxy_atlas.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["galaxy_atlas*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

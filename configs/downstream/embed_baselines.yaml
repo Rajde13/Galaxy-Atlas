@@ -1,0 +1,5 @@
+# Phase 3: frozen DINOv2 ViT-S/14 and ViT-B/14 embeddings for Galaxy10 + all 300k galaxies.
+inherit: ../_base.yaml
+encoders: [dinov2_vits14, dinov2_vitb14, zoobot_convnext_nano]
+data: {datasets: [galaxy10, gz_decals], size: 224}
+compute: {platform: kaggle, gpu_hours: 2, tier: core}

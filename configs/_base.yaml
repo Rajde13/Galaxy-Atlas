@@ -1,0 +1,16 @@
+# Shared defaults for every run. Files starting with "_" are bases, not runs.
+seed: 0
+hub:
+  repo: null            # e.g. "<your-hf-user>/galaxy-atlas-checkpoints"; null = local checkpoints only
+train:
+  batch_size: 256
+  num_workers: 2        # Kaggle and Colab give 2-4 CPU cores
+  amp: true
+  log_every: 50
+  checkpoint_every_minutes: 20
+  keep_checkpoints: 2
+optim:
+  name: adamw
+  lr: 1.0e-3
+  weight_decay: 1.0e-6
+  warmup_steps: 500

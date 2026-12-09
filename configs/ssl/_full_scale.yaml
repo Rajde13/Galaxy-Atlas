@@ -1,0 +1,4 @@
+# Full-scale SSL runs on all ~300k Galaxy Zoo DECaLS galaxies at 128 px.
+inherit: ../_base.yaml
+data: {dataset: gz_decals, size: 128}
+augment: {kind: astro, out_size: 112}

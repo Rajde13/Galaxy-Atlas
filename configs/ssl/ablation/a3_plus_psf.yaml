@@ -1,0 +1,2 @@
+inherit: _simclr_ablation.yaml
+augment: {rotate: true, flip: true, psf: true, noise: false, dim: false}

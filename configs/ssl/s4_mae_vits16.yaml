@@ -1,0 +1,6 @@
+inherit: _full_scale.yaml
+method: mae
+model: {backbone: vit_small_patch16, mask_ratio: 0.75}
+augment: {out_size: 128, psf: false, noise: false, dim: false}
+train: {epochs: 200, batch_size: 256}
+compute: {platform: kaggle, gpu_hours: 15, tier: stretch}

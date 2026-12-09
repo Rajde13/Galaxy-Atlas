@@ -1,0 +1,5 @@
+inherit: _full_scale.yaml
+method: simclr
+model: {backbone: resnet50, proj_dim: 128, temperature: 0.2}
+train: {epochs: 100, batch_size: 256}
+compute: {platform: kaggle, gpu_hours: 20, tier: core}

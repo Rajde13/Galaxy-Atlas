@@ -1,0 +1,3 @@
+# Control: SimCLR's natural-image recipe (crop, colour jitter, grayscale) applied to galaxies.
+inherit: _simclr_ablation.yaml
+augment: {kind: generic, out_size: 64}

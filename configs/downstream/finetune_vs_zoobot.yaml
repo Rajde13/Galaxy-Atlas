@@ -1,0 +1,3 @@
+# Optional: full fine-tune of the best encoder on vote fractions, compared with Zoobot.
+inherit: ../_base.yaml
+compute: {platform: kaggle, gpu_hours: 12, tier: stretch}
