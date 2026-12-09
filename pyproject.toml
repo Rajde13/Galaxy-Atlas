@@ -42,3 +42,6 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# The GPU is hidden from local tests (tests/conftest.py); PyTorch's autograd still asks the
+# driver how many GPUs exist and warns when the answer is "none". Harmless, so silenced.
+filterwarnings = ["ignore:CUDA initialization:UserWarning"]
