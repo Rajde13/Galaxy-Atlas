@@ -12,9 +12,31 @@ same galaxies in real cosmic space (sky position + redshift).
 | Phase | What | State |
 |---|---|---|
 | 0 | Repo, configs, resumable training loop, compute ledger, Kaggle/Colab notebook | done |
-| 1 | Data: Galaxy10 loader, splits, crossmatch leakage guard | Galaxy10 done; GZ DECaLS next |
+| 1 | Galaxy10 + GZ DECaLS loaders, JPEG shards, splits, crossmatch leakage guard | done (not yet run on real data) |
 | 1 | Astronomy augmentations (rotation, PSF, noise, dimming) | done |
-| 2-9 | Eval harness, baselines, SSL training, downstream models, 3D atlas, 1M scale-up, deploy | planned |
+| 2 | Evaluation tests: kNN, linear probes, vote-fraction R², label efficiency, mAP@12, results table | done |
+| 3 | Frozen baselines: DINOv2 S/B, Zoobot (reference), random ResNet-50 (floor) | code done; first Kaggle run next |
+| 4-9 | SSL training, downstream models, 3D atlas, 1M scale-up, deploy | planned |
+
+## First Kaggle session (Phase 3 baselines)
+
+In [notebooks/run.ipynb](notebooks/run.ipynb), run these commands one after another (set `COMMAND`,
+run cells 4 onward). Order matters: Galaxy10 must exist before GZ DECaLS so the leakage flags
+are computed.
+
+```
+prepare-galaxy10 --size 128
+prepare-gz-decals --size 128
+embed --encoder dinov2_vits14 --dataset galaxy10
+embed --encoder dinov2_vits14 --dataset gz_decals
+evaluate --encoder dinov2_vits14 --dataset galaxy10
+evaluate --encoder dinov2_vits14 --dataset gz_decals
+report
+```
+
+Repeat the embed/evaluate lines for `dinov2_vitb14`, `zoobot_convnext_nano` and
+`random_resnet50`. Afterwards, save `/kaggle/working/data/gz_decals_128/shards` and the
+`catalog.parquet` as a Kaggle Dataset, so later sessions attach it instead of downloading again.
 
 ## Quick start (laptop)
 

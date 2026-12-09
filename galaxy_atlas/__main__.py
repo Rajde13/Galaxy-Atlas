@@ -25,7 +25,28 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--size", type=int, default=128)
     p.add_argument("--seed", type=int, default=0)
 
-    p = sub.add_parser("where", help="show the platform and data root in use")
+    p = sub.add_parser("prepare-gz-decals", help="download GZ DECaLS, build catalogue and shards")
+    p.add_argument("--size", type=int, default=128)
+    p.add_argument("--no-memmap", action="store_true", help="shards only (for publishing)")
+
+    p = sub.add_parser("add-leakage-flags", help="flag GZ galaxies that are Galaxy10 test galaxies")
+    p.add_argument("--size", type=int, default=128)
+
+    p = sub.add_parser("embed", help="embed a dataset with a frozen encoder")
+    p.add_argument("--encoder", required=True)
+    p.add_argument("--dataset", required=True, choices=["galaxy10", "gz_decals"])
+    p.add_argument("--size", type=int, default=128, help="stored image size to read")
+    p.add_argument("--batch-size", type=int, default=256)
+
+    p = sub.add_parser("evaluate", help="run the fixed evaluation protocol on saved embeddings")
+    p.add_argument("--encoder", required=True)
+    p.add_argument("--dataset", required=True, choices=["galaxy10", "gz_decals"])
+    p.add_argument("--size", type=int, default=128)
+
+    p = sub.add_parser("report", help="write the results table from all saved results")
+    p.add_argument("--out", default="docs/results.md")
+
+    sub.add_parser("where", help="show the platform and data root in use")
 
     args = parser.parse_args(argv)
 
@@ -41,6 +62,34 @@ def main(argv: list[str] | None = None) -> None:
         from .data.galaxy10 import prepare
 
         print(prepare(size=args.size, seed=args.seed))
+    elif args.command == "prepare-gz-decals":
+        from .data.gzdecals import prepare
+
+        print(prepare(size=args.size, build_memmap=not args.no_memmap))
+    elif args.command == "add-leakage-flags":
+        from .data.gzdecals import add_leakage_flags
+
+        print(f"{add_leakage_flags(args.size)} GZ galaxies are Galaxy10 test galaxies")
+    elif args.command == "embed":
+        from .embed.extract import build_encoder, embedding_dir, extract
+
+        if args.dataset == "galaxy10":
+            from .data.galaxy10 import Galaxy10 as DS
+        else:
+            from .data.gzdecals import GZDecals as DS
+        enc = build_encoder(args.encoder)
+        out = embedding_dir(args.encoder, args.dataset, args.size)
+        extract(enc, DS(size=args.size), out, batch_size=args.batch_size)
+        print(out)
+    elif args.command == "evaluate":
+        from .eval.evaluate import run
+
+        print(run(args.encoder, args.dataset, args.size))
+    elif args.command == "report":
+        from .eval.evaluate import results_dir
+        from .eval.report import write
+
+        print(write(results_dir(), args.out, Path(args.out).with_suffix(".csv")))
     elif args.command == "where":
         from .paths import data_root, platform
 

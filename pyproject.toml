@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-data = ["h5py>=3.10", "pillow>=10", "webdataset>=0.2.86", "pyarrow>=15", "galaxy-datasets>=0.0.20"]
+data = ["h5py>=3.10", "pillow>=10", "pandas>=2", "webdataset>=0.2.86", "pyarrow>=15", "galaxy-datasets>=0.0.20"]
 astro = ["astropy>=6", "astroquery>=0.4.7"]
 train = ["timm>=1.0", "wandb>=0.17", "huggingface_hub>=0.23"]
 atlas = ["umap-learn>=0.5.6", "faiss-cpu>=1.8", "scikit-learn>=1.4"]
