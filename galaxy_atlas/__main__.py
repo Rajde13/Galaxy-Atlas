@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 
@@ -42,6 +43,17 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--encoder", required=True)
     p.add_argument("--dataset", required=True, choices=["galaxy10", "gz_decals"])
     p.add_argument("--size", type=int, default=128)
+
+    p = sub.add_parser("train", help="train an SSL encoder from a config (every seed in it)")
+    p.add_argument("config")
+    p.add_argument("overrides", nargs="*", help="key.sub=value")
+    p.add_argument(
+        "--smoke",
+        action="store_true",
+        help="short test run (200 steps), kept apart from the real run, no upload",
+    )
+    p.add_argument("--stop-after", type=int, default=None, help="stop after N steps")
+    p.add_argument("--only-seed", type=int, default=None)
 
     p = sub.add_parser("report", help="write the results table from all saved results")
     p.add_argument("--out", default="docs/results.md")
@@ -85,6 +97,20 @@ def main(argv: list[str] | None = None) -> None:
         from .eval.evaluate import run
 
         print(run(args.encoder, args.dataset, args.size))
+    elif args.command == "train":
+        from .config import expand_seeds, load_config
+        from .train import dist
+
+        cfg = load_config(args.config, args.overrides)
+        devices = int(cfg.get("train", {}).get("devices", 1))
+        if dist.relaunch_with_torchrun(devices, argv if argv is not None else sys.argv[1:]):
+            return  # the torchrun workers did the training
+        from .train.ssl import train
+
+        for run in expand_seeds(cfg):
+            if args.only_seed is None or run["seed"] == args.only_seed:
+                stop = args.stop_after or (200 if args.smoke else None)
+                train(run, stop_after=stop, smoke=args.smoke)
     elif args.command == "report":
         from .eval.evaluate import results_dir
         from .eval.report import write

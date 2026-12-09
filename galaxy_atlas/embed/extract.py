@@ -96,10 +96,33 @@ ENCODERS: dict[str, Callable[[], Encoder]] = {
 }
 
 
+def trained_encoder(name: str) -> Encoder:
+    """An encoder trained by ``galaxy-atlas train``: ``runs/<name>/encoder.pt`` locally, else
+    downloaded from the Hugging Face Hub."""
+    from .. import hub
+    from ..models.backbones import build_backbone
+
+    path = data_root() / "runs" / name / "encoder.pt"
+    if not path.exists():
+        repo = hub.default_repo()
+        found = hub.pull_file(repo, f"{name}/encoder.pt") if repo else None
+        if found is None:
+            raise KeyError(
+                f"unknown encoder {name!r}: not built in ({sorted(ENCODERS)}), no {path}, "
+                f"and not on the Hub repo {repo!r}"
+            )
+        path = found
+    ck = torch.load(path, map_location="cpu", weights_only=False)
+    backbone = build_backbone(ck["backbone"], "none", img_size=ck["img_size"])
+    backbone.load_state_dict(ck["state_dict"])
+    # The backbone normalises internally, so the extractor passes plain [0, 1] images.
+    return Encoder(name, backbone, input_size=ck["img_size"], mean=None, std=None)
+
+
 def build_encoder(name: str) -> Encoder:
-    if name not in ENCODERS:
-        raise KeyError(f"unknown encoder {name!r}; known: {sorted(ENCODERS)}")
-    return ENCODERS[name]()
+    if name in ENCODERS:
+        return ENCODERS[name]()
+    return trained_encoder(name)
 
 
 def embedding_dir(encoder: str, dataset: str, size: int) -> Path:

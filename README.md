@@ -17,7 +17,9 @@ same galaxies in real cosmic space (sky position + redshift).
 | 1 | Astronomy augmentations (rotation, PSF, noise, dimming) | done |
 | 2 | Evaluation tests: kNN, linear probes, vote-fraction R², label efficiency, mAP@12, results table | done |
 | 3 | Frozen baselines: DINOv2 S/B, Zoobot (reference), random ResNet-50 (floor) | code done; first Kaggle run next |
-| 4-9 | SSL training, downstream models, 3D atlas, 1M scale-up, deploy | planned |
+| 4 | SSL training: SimCLR, BYOL, DINO (multi-crop), multi-GPU, resumable across sessions, auto-skip finished runs | code done; smoke test next |
+| 4 | MAE (S4, stretch tier) | planned |
+| 5-9 | Downstream models, 3D atlas, 1M scale-up, deploy | planned |
 
 ## First Kaggle session: data preparation (uses no GPU hours)
 
@@ -52,6 +54,22 @@ COMMANDS = [
     "report",
 ]
 ```
+
+## Training an SSL encoder
+
+```
+train configs/ssl/ablation/a5_full.yaml --smoke   # 200 steps, ~5 min: checks the GPU setup
+train configs/ssl/ablation/a5_full.yaml           # all 3 seeds; rerun the same line to resume
+```
+
+- Every config with `seeds: [0, 1, 2]` trains one run per seed (`a5_full_s0`, `_s1`, `_s2`).
+- On Kaggle T4×2 it relaunches itself on both GPUs automatically.
+- Checkpoints upload to the private Hugging Face repo every hour, and the run stops cleanly
+  before the 12 h session limit. Run the same command in a new session to continue, on
+  Kaggle or Colab.
+- A finished run is skipped, so a list of commands can be rerun safely.
+- The finished encoder is `runs/<name>/encoder.pt` (also on the Hub); `embed --encoder <name>`
+  uses it like any built-in encoder.
 
 ## Quick start (laptop)
 

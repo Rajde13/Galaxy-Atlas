@@ -2,7 +2,7 @@
 inherit: ../../_base.yaml
 method: simclr
 model: {backbone: resnet18, proj_dim: 128, temperature: 0.2}
-data: {dataset: gz_decals, size: 64, subset: 50000}
+data: {dataset: gz_decals, size: 128, subset: 50000}  # views are resampled to 64 px
 train: {epochs: 20, batch_size: 512}
 seeds: [0, 1, 2]
 augment:

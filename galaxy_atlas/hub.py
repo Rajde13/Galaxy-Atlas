@@ -48,6 +48,49 @@ def push_checkpoint_fn(repo_id: str, run_name: str) -> Callable[[Path], None]:
     return push
 
 
+def default_repo() -> str | None:
+    """``GALAXY_ATLAS_HUB_REPO``, else ``hub.repo`` from ``configs/_base.yaml`` (the notebook
+    runs from the repo checkout, so the file is there)."""
+    import os
+
+    if os.environ.get("GALAXY_ATLAS_HUB_REPO"):
+        return os.environ["GALAXY_ATLAS_HUB_REPO"]
+    base = Path("configs/_base.yaml")
+    if base.exists():
+        import yaml
+
+        return (yaml.safe_load(base.read_text(encoding="utf-8")).get("hub") or {}).get("repo")
+    return None
+
+
+def push_file(repo_id: str, path: str | Path, path_in_repo: str) -> None:
+    """Upload one file (e.g. a finished ``encoder.pt``), keeping only its latest version."""
+    api = _api()
+    api.create_repo(repo_id, repo_type="model", private=True, exist_ok=True)
+    api.upload_file(
+        path_or_fileobj=str(path),
+        path_in_repo=path_in_repo,
+        repo_id=repo_id,
+        repo_type="model",
+        commit_message=f"upload {path_in_repo}",
+    )
+    try:
+        delete_old_versions(api, repo_id, path_in_repo)
+    except Exception as exc:
+        print(f"[hub] could not delete old versions of {path_in_repo}: {exc}")
+
+
+def pull_file(repo_id: str, path_in_repo: str) -> Path | None:
+    """Download one file from the repo (cached by huggingface_hub); None if absent."""
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.utils import EntryNotFoundError, RepositoryNotFoundError
+
+    try:
+        return Path(hf_hub_download(repo_id, path_in_repo, repo_type="model"))
+    except (EntryNotFoundError, RepositoryNotFoundError):
+        return None
+
+
 def delete_old_versions(api, repo_id: str, path_in_repo: str) -> int:
     """Permanently delete stored versions of ``path_in_repo`` other than the current one.
 
