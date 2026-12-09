@@ -164,3 +164,21 @@ def test_session_time_limit_stops_cleanly_and_resumes(tmp_path):
     t2.cfg.max_session_hours = None
     assert t2.resume() and t2.step == 20
     assert t2.fit() == 60
+
+
+def test_resume_loads_checkpoint_on_cpu(tmp_path, monkeypatch):
+    """On a GPU, loading straight to the device moved RNG states there and broke resume."""
+    t = _make(tmp_path, max_steps=20, every_minutes=1e9)
+    t.fit()
+    seen = []
+    original = t.ckpt.load_latest
+
+    def spy(map_location="cpu"):
+        seen.append(map_location)
+        state = original(map_location=map_location)
+        assert all(r["torch"].device.type == "cpu" for r in state["rng"])
+        return state
+
+    t2 = _make(tmp_path, max_steps=40, every_minutes=1e9)
+    monkeypatch.setattr(t2.ckpt, "load_latest", spy)
+    assert t2.resume() and seen == ["cpu"]

@@ -101,9 +101,9 @@ def _rng_state() -> dict:
 def _set_rng_state(state: dict) -> None:
     random.setstate(state["python"])
     np.random.set_state(state["numpy"])
-    torch.set_rng_state(state["torch"])
+    torch.set_rng_state(state["torch"].cpu())
     if "cuda" in state and torch.cuda.is_available():
-        torch.cuda.set_rng_state_all(state["cuda"])
+        torch.cuda.set_rng_state_all([s.cpu() for s in state["cuda"]])
 
 
 class Checkpointer:
@@ -282,7 +282,9 @@ class Trainer:
         _set_rng_state(rngs[self.rank % len(rngs)])
 
     def resume(self) -> bool:
-        state = self.ckpt.load_latest(map_location=self.device)
+        # Load to CPU: RNG states must stay CPU tensors (torch.set_rng_state rejects GPU ones);
+        # model and optimiser tensors are copied onto the training device by load_state_dict.
+        state = self.ckpt.load_latest(map_location="cpu")
         if state is None:
             return False
         self.load_state_dict(state)
@@ -348,7 +350,7 @@ class Trainer:
                     self._save()
                 if self.step >= self.cfg.max_steps:
                     break
-                if check and dist.broadcast_flag(time.monotonic() - started > limit_s):
+                if check and dist.broadcast_flag(time.monotonic() - started >= limit_s):
                     if dist.is_main():
                         print(
                             f"[trainer] session time limit reached at step {self.step}; "
