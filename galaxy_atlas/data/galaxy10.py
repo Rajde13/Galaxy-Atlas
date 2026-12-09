@@ -75,16 +75,26 @@ def resize_uint8(images: np.ndarray, size: int, batch: int = 512) -> np.ndarray:
     """``(N, H, W, 3)`` uint8 → ``(N, size, size, 3)`` uint8 with antialiased bilinear resizing."""
     out = np.empty((len(images), size, size, 3), dtype=np.uint8)
     for i in range(0, len(images), batch):
-        x = torch.from_numpy(np.ascontiguousarray(images[i : i + batch])).permute(0, 3, 1, 2).float()
-        x = F.interpolate(x, size=(size, size), mode="bilinear", antialias=True, align_corners=False)
+        x = (
+            torch.from_numpy(np.ascontiguousarray(images[i : i + batch]))
+            .permute(0, 3, 1, 2)
+            .float()
+        )
+        x = F.interpolate(
+            x, size=(size, size), mode="bilinear", antialias=True, align_corners=False
+        )
         out[i : i + batch] = x.round().clamp(0, 255).byte().permute(0, 2, 3, 1).numpy()
     return out
 
 
 def prepare(size: int = 128, seed: int = 0, download: bool = True) -> Path:
-    """Write ``images.npy``, ``meta.npz`` and ``splits.json`` at ``size`` px, if not already there."""
+    """Write ``images.npy``, ``meta.npz`` and ``splits.json`` at ``size`` px, unless present."""
     out = prepared_dir(size)
-    if (out / "images.npy").exists() and (out / "meta.npz").exists() and (out / "splits.json").exists():
+    if (
+        (out / "images.npy").exists()
+        and (out / "meta.npz").exists()
+        and (out / "splits.json").exists()
+    ):
         return out
     import h5py  # optional dependency: pip install 'galaxy-atlas[data]'
 

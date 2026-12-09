@@ -49,5 +49,7 @@ def leakage_mask(
     if len(test_ra) == 0:
         return np.ones(len(train_ra), dtype=bool)
     tree = cKDTree(radec_to_xyz(test_ra, test_dec))
-    dist, _ = tree.query(radec_to_xyz(train_ra, train_dec), k=1, distance_upper_bound=_chord(radius_arcsec))
+    dist, _ = tree.query(
+        radec_to_xyz(train_ra, train_dec), k=1, distance_upper_bound=_chord(radius_arcsec)
+    )
     return ~np.isfinite(dist)

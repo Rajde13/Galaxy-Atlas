@@ -87,6 +87,30 @@ def memmap_path(size: int) -> Path:
 RAW_DOWNLOAD_GB = 26  # 11.2 GB archive + ~11 GB unpacked + headroom
 
 
+IAU_NAME = r"^J(\d{2})(\d{2})(\d{2}(?:\.\d+)?)([+-])(\d{2})(\d{2})(\d{2}(?:\.\d+)?)$"
+
+
+def radec_from_iauname(names) -> tuple[np.ndarray, np.ndarray]:
+    """RA/Dec in degrees from IAU names like ``J101635.15-011449.2`` (J HHMMSS.ss ±DDMMSS.s).
+
+    The DR5 catalogue in galaxy-datasets has no ra/dec columns; the name encodes them,
+    truncated to 0.01 s in RA (0.15") and 0.1" in Dec: ample for the 1" leakage crossmatch.
+    """
+    import pandas as pd
+
+    names = pd.Series(names, dtype="string")
+    p = names.str.extract(IAU_NAME)
+    bad = p.isna().any(axis=1)
+    if bad.any():
+        raise ValueError(
+            f"{int(bad.sum())} names are not IAU J-names, e.g. {names[bad].head(3).tolist()}"
+        )
+    h, m, s = (p[i].astype(float).to_numpy() for i in (0, 1, 2))
+    d, dm, ds = (p[i].astype(float).to_numpy() for i in (4, 5, 6))
+    sign = np.where(p[3].to_numpy() == "-", -1.0, 1.0)
+    return 15.0 * (h + m / 60 + s / 3600), sign * (d + dm / 60 + ds / 3600)
+
+
 def fetch_catalog(raw_root: Path | None = None, download: bool = True):
     """Download (once) and return the combined catalogue as a pandas DataFrame."""
     import pandas as pd
@@ -104,6 +128,9 @@ def fetch_catalog(raw_root: Path | None = None, download: bool = True):
         parts.append(cat)
         download = False  # the first call fetches everything
     cat = pd.concat(parts, ignore_index=True)
+    if ("ra" not in cat.columns or "dec" not in cat.columns) and "iauname" in cat.columns:
+        cat["ra"], cat["dec"] = radec_from_iauname(cat["iauname"])
+        print(f"[gz_decals] ra/dec computed from IAU names for {len(cat)} galaxies")
     missing = [c for c in ["ra", "dec", "file_loc", *ANSWER_COLUMNS] if c not in cat.columns]
     if missing:
         raise KeyError(f"catalogue lacks expected columns: {missing[:5]}...")
@@ -148,7 +175,13 @@ def prepare(
         cat = raw[keep].rename(columns={id_col: "id"}).reset_index(drop=True)
         cat[ANSWER_COLUMNS] = cat[ANSWER_COLUMNS].fillna(0).astype("float32")
         try:
-            cat["in_galaxy10_test"] = galaxy10_test_flags(cat["ra"].to_numpy(), cat["dec"].to_numpy())
+            cat["in_galaxy10_test"] = galaxy10_test_flags(
+                cat["ra"].to_numpy(), cat["dec"].to_numpy()
+            )
+            print(
+                f"[gz_decals] {int(cat['in_galaxy10_test'].sum())} galaxies match a Galaxy10 "
+                'test galaxy within 1" (kept out of every probe training set)'
+            )
         except FileNotFoundError:
             print("[gz_decals] Galaxy10 not prepared yet; leakage flags will be added later")
         cat.to_parquet(cat_path)

@@ -48,6 +48,21 @@ def make_galaxy10(n_per=30):
     return labels, ra, dec
 
 
+def iau_name(ra: float, dec: float) -> str:
+    """J HHMMSS.ss ±DDMMSS.s, truncated like real IAU names."""
+    import math
+
+    t = ra / 15 * 3600
+    h, rem = divmod(t, 3600)
+    m, s = divmod(rem, 60)
+    sign = "-" if dec < 0 else "+"
+    a = abs(dec) * 3600
+    d, rem = divmod(a, 3600)
+    dm, ds = divmod(rem, 60)
+    s, ds = math.floor(s * 100) / 100, math.floor(ds * 10) / 10
+    return f"J{int(h):02d}{int(m):02d}{s:05.2f}{sign}{int(d):02d}{int(dm):02d}{ds:04.1f}"
+
+
 def fake_gz_catalog(tmp_path, g10_ra, g10_dec, n=300):
     import pandas as pd
 
@@ -67,8 +82,10 @@ def fake_gz_catalog(tmp_path, g10_ra, g10_dec, n=300):
     counts[np.arange(n), cls % 3] = 20  # first question: answer set by colour
     counts[:, 3] = 5
     cat = pd.DataFrame(counts, columns=gzdecals.ANSWER_COLUMNS)
-    cat["id_str"] = [f"g{i}" for i in range(n)]
-    cat["ra"], cat["dec"], cat["file_loc"] = ra, dec, files
+    # Like the real DR5 catalogue: no ra/dec columns, positions only in the IAU name.
+    cat["iauname"] = [iau_name(r, d) for r, d in zip(ra, dec, strict=True)]
+    cat["id_str"] = cat["iauname"]
+    cat["file_loc"] = files
     cat["official_split"] = np.where(np.arange(n) % 5 == 0, "test", "train")
     return cat
 
@@ -88,7 +105,14 @@ def test_shards_round_trip(tmp_path):
 def test_full_pipeline(data_root, tmp_path, monkeypatch):
     labels, g10_ra, g10_dec = make_galaxy10()
     cat = fake_gz_catalog(tmp_path, g10_ra, g10_dec)
-    monkeypatch.setattr(gzdecals, "fetch_catalog", lambda *a, **k: cat)
+    import galaxy_datasets
+
+    def fake_gz_decals_5(root, train, download):  # the real loader's interface
+        part = cat[cat["official_split"] == ("train" if train else "test")]
+        return part.drop(columns="official_split").reset_index(drop=True), []
+
+    monkeypatch.setattr(galaxy_datasets, "gz_decals_5", fake_gz_decals_5)
+    monkeypatch.setattr(gzdecals, "RAW_DOWNLOAD_GB", 0)
 
     from galaxy_atlas.paths import scratch_root
 
@@ -107,7 +131,8 @@ def test_full_pipeline(data_root, tmp_path, monkeypatch):
     g10_test = set(galaxy10.Galaxy10(size=128, split="test").indices.tolist())
     expected = sum(1 for i in range(40) if i in g10_test)
     assert int(ds.catalog["in_galaxy10_test"].sum()) == expected == gzdecals.add_leakage_flags(32)
-    assert set(ds.splits["test"]) == set(np.nonzero(cat["official_split"] == "test")[0])
+    official_test = np.nonzero(ds.catalog["official_split"].to_numpy() == "test")[0]
+    assert set(ds.splits["test"]) == set(official_test) and len(official_test) == 60
 
     # Resumable embedding: interrupt after the first block, then resume.
     enc = ex.build_encoder("mean_colour")
