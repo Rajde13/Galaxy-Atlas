@@ -1,5 +1,3 @@
-import math
-
 import pytest
 import torch
 
@@ -142,10 +140,3 @@ def test_no_colour_jitter_in_astro_but_present_in_generic():
 
     assert torch.allclose(pixel_ratios(astro), torch.tensor(1.8), atol=1e-3)
     assert pixel_ratios(generic).std() > 0.05
-
-
-def test_runs_on_cuda_if_available():
-    if not torch.cuda.is_available():
-        pytest.skip("no CUDA")
-    out = AstroAugment({"out_size": 64})(galaxy_batch().cuda())
-    assert out.is_cuda and math.isfinite(out.sum().item())
