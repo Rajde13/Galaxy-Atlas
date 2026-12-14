@@ -26,9 +26,15 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--size", type=int, default=128)
     p.add_argument("--seed", type=int, default=0)
 
-    p = sub.add_parser("prepare-gz-decals", help="download GZ DECaLS, build catalogue and shards")
+    p = sub.add_parser("prepare-gz-decals", help="download GZ DECaLS, build catalogue and packs")
     p.add_argument("--size", type=int, default=128)
-    p.add_argument("--no-memmap", action="store_true", help="shards only (for publishing)")
+    p.add_argument("--no-memmap", action="store_true", help="packs only (for publishing)")
+
+    p = sub.add_parser(
+        "repack",
+        help="copy attached data into the saved folder with GZ DECaLS as packs (for a dataset)",
+    )
+    p.add_argument("--size", type=int, default=128)
 
     p = sub.add_parser("add-leakage-flags", help="flag GZ galaxies that are Galaxy10 test galaxies")
     p.add_argument("--size", type=int, default=128)
@@ -79,6 +85,22 @@ def main(argv: list[str] | None = None) -> None:
         from .data.gzdecals import prepare
 
         print(prepare(size=args.size, build_memmap=not args.no_memmap))
+    elif args.command == "repack":
+        import shutil
+        import time
+
+        from .data import galaxy10, gzdecals
+        from .paths import data_root
+
+        g10 = galaxy10.prepared_dir(args.size)
+        dest = data_root() / g10.name
+        if g10.resolve() != dest.resolve():
+            t0 = time.time()
+            shutil.copytree(g10, dest, dirs_exist_ok=True)
+            mb = sum(f.stat().st_size for f in dest.rglob("*") if f.is_file()) / 1e6
+            secs = max(time.time() - t0, 1e-3)
+            print(f"[galaxy10] copied {mb:.0f} MB in {secs:.0f}s ({mb / secs:.0f} MB/s) to {dest}")
+        print(gzdecals.repack(args.size))
     elif args.command == "add-leakage-flags":
         from .data.gzdecals import add_leakage_flags
 

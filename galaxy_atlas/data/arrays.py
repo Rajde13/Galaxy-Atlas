@@ -2,11 +2,17 @@
 
 Two formats, each used where it is best:
 
-- **JPEG tar shards** (``shard-00000.tar`` ...): compact (~6 KB per 128 px galaxy, ~2 GB for
-  300k), so they are what goes on Kaggle Datasets and the Hugging Face Hub, and what Colab
-  downloads (a raw array would not fit in free Google Drive).
+- **JPEG packs** (``packs/pack-00000.jpg.npy`` + ``pack-00000.idx.npy`` ...): each pack is
+  one flat uint8 ``.npy`` of up to 10,000 JPEGs back to back, plus an index of
+  ``(row, start, end)``. Compact (~7 KB per 128 px galaxy, ~1.6 GB for 228k), so they are what
+  goes on Kaggle Datasets and the Hugging Face Hub. ``.npy``, not ``.tar``: Kaggle unpacks
+  archives in a dataset into loose files, and reading 228k loose files from ``/kaggle/input``
+  measured ~67 ms each (~4 h per session), while a few large files read sequentially.
 - **A uint8 ``.npy`` memmap** (``N, H, W, 3``): decoded once per session onto the machine's
   local disk. Training reads it with no JPEG decoding, so 2 CPU cores never starve the GPU.
+
+Older copies may hold ``shards/`` instead: tar shards, or the folders Kaggle unpacked them
+into. :func:`iter_jpegs` reads all three, so ``repack`` can turn either into packs.
 
 Every image is addressed by its row index in the dataset's metadata table.
 """
@@ -14,14 +20,19 @@ Every image is addressed by its row index in the dataset's metadata table.
 from __future__ import annotations
 
 import io
+import os
 import tarfile
 from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import torch
 from PIL import Image
 from torch.utils.data import Dataset
+
+PACK_SIZE = 10_000
+READ_THREADS = 64  # loose files on a network mount: latency-bound, so read many at once
 
 
 def load_resized(path_or_bytes: str | Path | bytes, size: int) -> np.ndarray:
@@ -34,54 +45,100 @@ def load_resized(path_or_bytes: str | Path | bytes, size: int) -> np.ndarray:
         return np.asarray(im, dtype=np.uint8)
 
 
-def write_shards(
-    images: Iterable[np.ndarray],
-    out_dir: str | Path,
-    shard_size: int = 10_000,
-    quality: int = 92,
-) -> int:
-    """Write ``(H, W, 3)`` uint8 images, in row order, as ``{index:09d}.jpg`` in tar shards.
+def encode_jpeg(img: np.ndarray, quality: int = 92) -> bytes:
+    buf = io.BytesIO()
+    Image.fromarray(img).save(buf, format="JPEG", quality=quality)
+    return buf.getvalue()
 
-    Returns the number of images written. Each shard is written to a temp name first, so a
-    session that dies mid-shard never leaves a truncated shard that looks complete.
-    """
+
+def _save_npy(path: Path, arr: np.ndarray) -> None:
+    with open(path, "wb") as f:  # a file object, so numpy never appends another ".npy"
+        np.save(f, arr)
+
+
+def write_packs(
+    jpegs: Iterable[tuple[int, bytes]], out_dir: str | Path, pack_size: int = PACK_SIZE
+) -> int:
+    """Write ``(row, jpeg_bytes)`` pairs as packs of ``pack_size``. Returns how many were written.
+
+    Each pack is written under a ``.partial`` name and renamed (index first, data last), so a
+    session that dies mid-pack never leaves one that looks complete."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    n, shard, tar, tmp = 0, -1, None, None
-    try:
-        for img in images:
-            if n % shard_size == 0:
-                if tar is not None:
-                    tar.close()
-                    tmp.replace(tmp.with_suffix(".tar"))
-                shard += 1
-                tmp = out / f"shard-{shard:05d}.partial"
-                tar = tarfile.open(tmp, "w")
-            buf = io.BytesIO()
-            Image.fromarray(img).save(buf, format="JPEG", quality=quality)
-            info = tarfile.TarInfo(f"{n:09d}.jpg")
-            info.size = buf.tell()
-            buf.seek(0)
-            tar.addfile(info, buf)
-            n += 1
-    finally:
-        if tar is not None:
-            tar.close()
-            tmp.replace(tmp.with_suffix(".tar"))
+    n, pack, rows, chunks = 0, 0, [], []
+
+    def flush() -> None:
+        nonlocal pack, rows, chunks
+        lengths = np.asarray([len(c) for c in chunks], np.int64)
+        ends = np.cumsum(lengths)
+        idx = np.stack([np.asarray(rows, np.int64), ends - lengths, ends], axis=1)
+        data = np.frombuffer(b"".join(chunks), dtype=np.uint8)
+        stem = out / f"pack-{pack:05d}"
+        for suffix, arr in ((".idx.npy", idx), (".jpg.npy", data)):
+            tmp = stem.with_name(stem.name + suffix + ".partial")
+            _save_npy(tmp, arr)
+            tmp.replace(stem.with_name(stem.name + suffix))
+        pack, rows, chunks = pack + 1, [], []
+
+    for row, data in jpegs:
+        rows.append(row)
+        chunks.append(data)
+        n += 1
+        if len(rows) == pack_size:
+            flush()
+    if rows:
+        flush()
     return n
 
 
-def iter_shards(shard_dir: str | Path) -> Iterator[tuple[int, bytes]]:
-    """Yield ``(index, jpeg_bytes)`` from every shard in ``shard_dir``."""
-    for path in sorted(Path(shard_dir).glob("shard-*.tar")):
-        with tarfile.open(path) as tar:
-            for member in tar:
-                if member.isfile() and member.name.endswith(".jpg"):
-                    yield int(Path(member.name).stem), tar.extractfile(member).read()
+def pack_paths(root: str | Path) -> list[Path]:
+    """The complete packs (data file present) under ``root/packs``, in order."""
+    return sorted((Path(root) / "packs").glob("pack-*.jpg.npy"))
 
 
-def shards_to_memmap(shard_dir: str | Path, out_npy: str | Path, n: int, size: int) -> Path:
-    """Decode shards into a ``(n, size, size, 3)`` uint8 ``.npy`` (skipped if already complete)."""
+def stored_format(root: str | Path) -> str | None:
+    """How a prepared dataset folder stores its images: ``"packs"``, ``"tar"`` (tar shards),
+    ``"unpacked"`` (tar shards Kaggle unpacked into folders of JPEGs), or None."""
+    root = Path(root)
+    if pack_paths(root):
+        return "packs"
+    shards = root / "shards"
+    if any(shards.glob("shard-*.tar")):
+        return "tar"
+    if any(p.is_dir() for p in shards.glob("shard-*")):
+        return "unpacked"
+    return None
+
+
+def iter_jpegs(root: str | Path, threads: int = READ_THREADS) -> Iterator[tuple[int, bytes]]:
+    """Yield ``(row, jpeg_bytes)`` from a prepared dataset folder, whatever its format."""
+    root = Path(root)
+    fmt = stored_format(root)
+    if fmt == "packs":
+        for data_path in pack_paths(root):
+            idx = np.load(data_path.with_name(data_path.name.replace(".jpg.npy", ".idx.npy")))
+            data = np.load(data_path)
+            for row, start, end in idx:
+                yield int(row), data[start:end].tobytes()
+    elif fmt == "tar":
+        for path in sorted((root / "shards").glob("shard-*.tar")):
+            with tarfile.open(path) as tar:
+                for member in tar:
+                    if member.isfile() and member.name.endswith(".jpg"):
+                        yield int(Path(member.name).stem), tar.extractfile(member).read()
+    elif fmt == "unpacked":
+        with ThreadPoolExecutor(threads) as pool:
+            for folder in sorted(p for p in (root / "shards").glob("shard-*") if p.is_dir()):
+                files = sorted(folder.glob("*.jpg"))
+                for f, data in zip(files, pool.map(Path.read_bytes, files), strict=True):
+                    yield int(f.stem), data
+    else:
+        raise FileNotFoundError(f"no packs or shards in {root}")
+
+
+def decode_to_memmap(root: str | Path, out_npy: str | Path, n: int, size: int) -> Path:
+    """Decode a dataset's JPEGs into a ``(n, size, size, 3)`` uint8 ``.npy`` (skipped if already
+    complete). Decoding runs on every CPU core."""
     out_npy = Path(out_npy)
     done = out_npy.with_suffix(".complete")
     if out_npy.exists() and done.exists():
@@ -92,12 +149,18 @@ def shards_to_memmap(shard_dir: str | Path, out_npy: str | Path, n: int, size: i
     ensure_free(out_npy.parent, n * size * size * 3 / 1e9 + 1, "the decoded image array")
     arr = np.lib.format.open_memmap(out_npy, mode="w+", dtype=np.uint8, shape=(n, size, size, 3))
     seen = np.zeros(n, dtype=bool)
-    for idx, data in iter_shards(shard_dir):
+
+    def decode(item: tuple[int, bytes]) -> int:
+        idx, data = item
         arr[idx] = load_resized(data, size)
-        seen[idx] = True
+        return idx
+
+    with ThreadPoolExecutor(os.cpu_count() or 2) as pool:
+        for idx in pool.map(decode, iter_jpegs(root), chunksize=256):
+            seen[idx] = True
     arr.flush()
     if not seen.all():
-        raise RuntimeError(f"{(~seen).sum()} of {n} images missing from {shard_dir}")
+        raise RuntimeError(f"{(~seen).sum()} of {n} images missing from {root}")
     done.touch()
     return out_npy
 

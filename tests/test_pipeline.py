@@ -1,7 +1,9 @@
-"""End-to-end, offline: fake Galaxy10 + fake GZ DECaLS → shards → memmap → leakage flags →
+"""End-to-end, offline: fake Galaxy10 + fake GZ DECaLS → packs → memmap → leakage flags →
 resumable embedding → evaluation → results table. No downloads, no GPU."""
 
+import io
 import json
+import tarfile
 
 import numpy as np
 import pytest
@@ -9,7 +11,13 @@ import torch
 from PIL import Image
 
 from galaxy_atlas.data import galaxy10, gzdecals
-from galaxy_atlas.data.arrays import iter_shards, shards_to_memmap, write_shards
+from galaxy_atlas.data.arrays import (
+    decode_to_memmap,
+    encode_jpeg,
+    iter_jpegs,
+    stored_format,
+    write_packs,
+)
 from galaxy_atlas.data.splits import save_splits, stratified_split
 from galaxy_atlas.embed import extract as ex
 from galaxy_atlas.eval import evaluate, report
@@ -90,16 +98,79 @@ def fake_gz_catalog(tmp_path, g10_ra, g10_dec, n=300):
     return cat
 
 
-def test_shards_round_trip(tmp_path):
-    imgs = [np.full((16, 16, 3), v, dtype=np.uint8) for v in (10, 120, 240)]
-    assert write_shards(iter(imgs), tmp_path / "s", shard_size=2) == 3
-    assert sorted(p.name for p in (tmp_path / "s").iterdir()) == [
-        "shard-00000.tar",
-        "shard-00001.tar",
+def _jpegs(values, size=16):
+    return [
+        (i, encode_jpeg(np.full((size, size, 3), v, dtype=np.uint8))) for i, v in enumerate(values)
     ]
-    assert [i for i, _ in iter_shards(tmp_path / "s")] == [0, 1, 2]
-    arr = np.load(shards_to_memmap(tmp_path / "s", tmp_path / "a.npy", 3, 16))
+
+
+def test_packs_round_trip(tmp_path):
+    jpegs = _jpegs((10, 120, 240))
+    assert write_packs(iter(jpegs), tmp_path / "d" / "packs", pack_size=2) == 3
+    assert sorted(p.name for p in (tmp_path / "d" / "packs").iterdir()) == [
+        "pack-00000.idx.npy",
+        "pack-00000.jpg.npy",
+        "pack-00001.idx.npy",
+        "pack-00001.jpg.npy",
+    ]  # no .partial left behind
+    assert stored_format(tmp_path / "d") == "packs"
+    assert list(iter_jpegs(tmp_path / "d")) == jpegs  # byte for byte
+    arr = np.load(decode_to_memmap(tmp_path / "d", tmp_path / "a.npy", 3, 16))
     assert np.abs(arr.astype(int).mean((1, 2, 3)) - [10, 120, 240]).max() <= 2
+
+
+def write_old_shards(root, jpegs, shard_size, unpacked):
+    """The pre-pack layout: ``shards/shard-00000.tar`` ..., or as Kaggle serves a dataset made
+    from them: each tar unpacked into ``shards/shard-00000/000000000.jpg`` ..."""
+    shards = root / "shards"
+    shards.mkdir(parents=True)
+    for k in range(0, len(jpegs), shard_size):
+        part = jpegs[k : k + shard_size]
+        name = f"shard-{k // shard_size:05d}"
+        if unpacked:
+            (shards / name).mkdir()
+            for i, data in part:
+                (shards / name / f"{i:09d}.jpg").write_bytes(data)
+        else:
+            with tarfile.open(shards / f"{name}.tar", "w") as tar:
+                for i, data in part:
+                    info = tarfile.TarInfo(f"{i:09d}.jpg")
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+
+
+@pytest.mark.parametrize("unpacked", [False, True])
+def test_old_shards_still_read(tmp_path, unpacked):
+    jpegs = _jpegs((10, 120, 240, 60, 200))
+    write_old_shards(tmp_path, jpegs, 2, unpacked)
+    assert stored_format(tmp_path) == ("unpacked" if unpacked else "tar")
+    assert sorted(iter_jpegs(tmp_path, threads=4)) == jpegs
+
+
+def test_repack_turns_kaggle_unpacked_shards_into_packs(tmp_path, monkeypatch):
+    """The real situation: a dataset whose tar shards Kaggle unpacked into loose JPEGs."""
+    import pandas as pd
+
+    from galaxy_atlas import paths
+
+    for var, sub in (("DATA", "saved"), ("SCRATCH", "scratch"), ("INPUTS", "inputs")):
+        monkeypatch.setenv(f"GALAXY_ATLAS_{var}", str(tmp_path / sub))
+    old = tmp_path / "inputs" / "datasets" / "owner" / "galaxy-atlas-data" / "data" / "gz_decals_16"
+    jpegs = _jpegs(range(0, 250, 10))  # 25 galaxies
+    write_old_shards(old, jpegs, 10, unpacked=True)
+    pd.DataFrame({"id": [f"g{i}" for i in range(25)]}).to_parquet(old / "catalog.parquet")
+    (old / "splits.json").write_text("{}")
+    assert "only old shards" in paths.where_report(16)
+    assert gzdecals.prepared_dir(16) == tmp_path / "saved" / "gz_decals_16"  # old copy unused
+
+    out = gzdecals.repack(size=16, pack_size=10)
+    assert out == tmp_path / "saved" / "gz_decals_16" == gzdecals.prepared_dir(16)
+    assert (out / "catalog.parquet").exists() and (out / "splits.json").exists()
+    assert list(iter_jpegs(out)) == jpegs  # every JPEG copied byte for byte, in row order
+    assert "3 packs" in paths.where_report(16)
+    mtime = (out / "packs" / "pack-00000.jpg.npy").stat().st_mtime_ns
+    gzdecals.repack(size=16, pack_size=10)  # already complete: nothing rewritten
+    assert (out / "packs" / "pack-00000.jpg.npy").stat().st_mtime_ns == mtime
 
 
 def test_full_pipeline(data_root, tmp_path, monkeypatch):
@@ -119,9 +190,10 @@ def test_full_pipeline(data_root, tmp_path, monkeypatch):
     raw = scratch_root() / "gz_decals_raw"
     raw.mkdir(parents=True)
     (raw / "archive.tar.gz").write_bytes(b"x")  # stands in for the 11 GB download
-    out = gzdecals.prepare(size=32, shard_size=64)
-    assert len(list((out / "shards").glob("shard-*.tar"))) == 5  # ceil(300 / 64)
-    assert not raw.exists()  # raw download removed once shards are complete
+    out = gzdecals.prepare(size=32, pack_size=64)
+    assert len(list((out / "packs").glob("pack-*.jpg.npy"))) == 5  # ceil(300 / 64)
+    assert not (out / "shards").exists()
+    assert not raw.exists()  # raw download removed once packs are complete
     assert gzdecals.memmap_path(32).exists()  # training array in scratch...
     assert not (out / "images.npy").exists()  # ...not in the 20 GB saved folder
     ds = gzdecals.GZDecals(size=32)

@@ -64,7 +64,7 @@ docs/          write-up, figures, results tables
 2. **Galaxy Zoo DECaLS (GZD-5, ~300k):** images plus volunteer vote fractions, through Walmsley's `galaxy-datasets` package. Keep RA/Dec, magnitudes and the catalog redshift where present.
 3. **Leakage guard:** Galaxy10 images are a subset of GZ DECaLS. Crossmatch by RA/Dec (1″) and exclude Galaxy10 test galaxies from every probe training set. SSL pre-training on them without labels is fine and standard, but write it down.
 4. **Spectroscopic redshifts:** crossmatch with SDSS DR17 and the NASA-Sloan Atlas using `astroquery`, giving tens of thousands of spec-z labels for photo-z.
-5. **Storage format:** WebDataset `.tar` shards of JPEGs at 128 px (plus 64 px for cheap ablations), with a Parquet metadata table. 300k images are roughly 2–3 GB, which fits easily in Kaggle Datasets.
+5. **Storage format:** JPEG *packs* at 128 px: per 10,000 images, one flat uint8 `.npy` of JPEG bytes plus a `(row, start, end)` index, with a Parquet metadata table. 228k images are about 1.6 GB. Not `.tar`: Kaggle unpacks archives in a dataset into loose files, and 228k loose files read at ~67 ms each from `/kaggle/input` (~4 h per session, measured 2026-12-15).
 6. **1M expansion source, chosen in Phase 8:** first check the `Smith42/galaxies` HF dataset (DESI Legacy Survey cutouts, millions of galaxies) and GZ DESI. Fall back to the Legacy Survey cutout service through a throttled downloader: at most ~4 parallel requests, retries, and a resumable manifest.
 
 **Check:** a notebook shows a random grid per class. Shard counts match the catalog. The crossmatch leakage test runs in pytest.

@@ -9,7 +9,8 @@ far noisier than one from 40, and the probes weight their loss by the number of 
 
 - ``catalog.parquet`` — one row per galaxy (row index = image index): id, RA/Dec, vote
   counts, our split, and whether it is a Galaxy10 test galaxy (the leakage flag);
-- ``shards/`` — JPEG tar shards, the portable copy to publish as a Kaggle Dataset / HF Hub;
+- ``packs/`` — JPEG packs (see ``arrays``), the portable copy to publish as a Kaggle Dataset
+  / HF Hub (older copies hold ``shards/``: ``repack`` converts them);
 - ``images.npy`` — the decoded uint8 memmap used for training (rebuilt per session).
 
 Splits: the package's official test set stays our test set; its train set is divided 90/10
@@ -23,8 +24,18 @@ from pathlib import Path
 
 import numpy as np
 
-from ..paths import ensure_free, locate, scratch_root
-from .arrays import MemmapImages, load_resized, shards_to_memmap, write_shards
+from ..paths import data_root, ensure_free, find_dir, locate, scratch_root
+from .arrays import (
+    PACK_SIZE,
+    MemmapImages,
+    decode_to_memmap,
+    encode_jpeg,
+    iter_jpegs,
+    load_resized,
+    pack_paths,
+    stored_format,
+    write_packs,
+)
 from .crossmatch import leakage_mask
 from .splits import hash_split, load_splits, save_splits
 
@@ -75,8 +86,9 @@ def vote_fractions(counts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def prepared_dir(size: int) -> Path:
-    """An attached/saved prepared copy if one exists, else where to create it."""
-    return locate(f"gz_decals_{size}", "splits.json")
+    """An attached/saved prepared copy in packs if one exists, else where to create it.
+    (A copy holding only the old ``shards/`` is not used: ``repack`` it first.)"""
+    return locate(f"gz_decals_{size}", "packs")
 
 
 def memmap_path(size: int) -> Path:
@@ -150,16 +162,16 @@ def galaxy10_test_flags(ra: np.ndarray, dec: np.ndarray, galaxy10_size: int = 12
 def prepare(
     size: int = 128,
     download: bool = True,
-    shard_size: int = 10_000,
+    pack_size: int = PACK_SIZE,
     build_memmap: bool = True,
     raw_root: Path | None = None,
     cleanup_raw: bool = True,
 ) -> Path:
-    """Build catalogue, splits, shards (and optionally the memmap). Each step is skipped when
+    """Build catalogue, splits, packs (and optionally the memmap). Each step is skipped when
     its output already exists, so a rerun after a dropped session continues where it stopped.
 
-    Catalogue, splits and shards go to the saved folder (~2-3 GB); the raw download and the
-    memmap go to scratch, and the raw download is deleted once the shards are complete."""
+    Catalogue, splits and packs go to the saved folder (~1.6 GB); the raw download and the
+    memmap go to scratch, and the raw download is deleted once the packs are complete."""
     import pandas as pd
     from tqdm import tqdm
 
@@ -199,22 +211,51 @@ def prepare(
         }
         save_splits(splits, splits_path)
 
-    shard_dir = out / "shards"
-    expected = -(-n // shard_size)
-    if len(list(shard_dir.glob("shard-*.tar"))) < expected:
-        for stale in shard_dir.glob("shard-*"):
+    pack_dir = out / "packs"
+    if len(pack_paths(out)) < -(-n // pack_size):
+        for stale in pack_dir.glob("pack-*"):
             stale.unlink()
-        files = cat["file_loc"].tolist()
-        images = (load_resized(f, size) for f in tqdm(files, desc="sharding", mininterval=30))
-        write_shards(images, shard_dir, shard_size=shard_size)
+        files = tqdm(cat["file_loc"].tolist(), desc="packing", mininterval=30)
+        jpegs = ((i, encode_jpeg(load_resized(f, size))) for i, f in enumerate(files))
+        write_packs(jpegs, pack_dir, pack_size=pack_size)
 
     raw_dir = Path(raw_root or scratch_root() / "gz_decals_raw")
     if cleanup_raw and raw_dir.exists():
-        shutil.rmtree(raw_dir, ignore_errors=True)  # shards are complete; free ~22 GB
+        shutil.rmtree(raw_dir, ignore_errors=True)  # packs are complete; free ~22 GB
 
     if build_memmap:
-        shards_to_memmap(shard_dir, memmap_path(size), n, size)
+        decode_to_memmap(out, memmap_path(size), n, size)
     print(f"[gz_decals] {n} galaxies ready in {out}")
+    return out
+
+
+def repack(size: int = 128, pack_size: int = PACK_SIZE) -> Path:
+    """Copy a prepared dataset stored as ``shards/`` (tar, or folders Kaggle unpacked) into
+    packs in the saved folder, byte for byte: JPEGs are copied, never re-encoded. Skipped when
+    the packs are already complete. Catalogue and splits are copied alongside."""
+    from tqdm import tqdm
+
+    name = f"gz_decals_{size}"
+    src = find_dir(name, "shards")
+    if src is None or stored_format(src) not in ("tar", "unpacked"):
+        raise FileNotFoundError(f"no {name} with shards/ in the inputs or saved folder")
+    out = data_root() / name
+    out.mkdir(parents=True, exist_ok=True)
+    for f in ("catalog.parquet", "splits.json"):
+        if (src / f).resolve() != (out / f).resolve():
+            shutil.copyfile(src / f, out / f)
+    import pandas as pd
+
+    n = len(pd.read_parquet(out / "catalog.parquet", columns=["id"]))
+    if len(pack_paths(out)) < -(-n // pack_size):
+        for stale in (out / "packs").glob("pack-*"):
+            stale.unlink()
+        print(f"[gz_decals] repacking {n} images from {src} ({stored_format(src)})")
+        jpegs = tqdm(iter_jpegs(src), total=n, desc="repacking", mininterval=30)
+        written = write_packs(jpegs, out / "packs", pack_size=pack_size)
+        if written != n:
+            raise RuntimeError(f"repacked {written} images, the catalogue has {n}")
+    print(f"[gz_decals] {len(pack_paths(out))} packs ready in {out / 'packs'}")
     return out
 
 
@@ -243,7 +284,7 @@ class GZDecals(MemmapImages):
 
         root = Path(root) if root else prepared_dir(size)
         self.catalog = pd.read_parquet(root / "catalog.parquet")
-        images = shards_to_memmap(root / "shards", memmap_path(size), len(self.catalog), size)
+        images = decode_to_memmap(root, memmap_path(size), len(self.catalog), size)
         self.counts = self.catalog[ANSWER_COLUMNS].to_numpy(np.float32)
         self.fractions, self.totals = vote_fractions(self.counts)
         self.ra = self.catalog["ra"].to_numpy()

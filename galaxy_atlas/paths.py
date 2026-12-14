@@ -8,7 +8,7 @@
 |          | when Drive is mounted (5 TB), else ``/content/data`` |                         |
 | laptop   | ``~/galaxy-atlas-data`` (never inside the OneDrive repo folder) | ``<saved>/scratch`` |
 
-- **Saved** holds small, valuable results: prepared datasets (JPEG shards + catalogues),
+- **Saved** holds small, valuable results: prepared datasets (JPEG packs + catalogues),
   embeddings, results tables.
 - **Scratch** holds what is large and can be rebuilt: raw downloads (the Galaxy Zoo archive is
   11.2 GB, ~22 GB unpacked, which would overflow Kaggle's 20 GB saved folder) and the decoded
@@ -125,7 +125,8 @@ def locate(name: str, marker: str) -> Path:
     return find_dir(name, marker) or data_root() / name
 
 
-PREPARED = ("galaxy10_{size}", "gz_decals_{size}")  # prepared dataset folders, marker splits.json
+# Prepared dataset folders and the entry that marks a usable copy.
+PREPARED = (("galaxy10_{size}", "splits.json"), ("gz_decals_{size}", "packs"))
 
 
 def where_report(size: int = 128) -> str:
@@ -140,19 +141,23 @@ def where_report(size: int = 128) -> str:
         inside = sorted(p.name for p in root.glob("*")) if root.is_dir() else []
         lines.append(f"input   {root}: {', '.join(inside) or 'nothing attached'}")
     saved = data_root()
-    for pattern in PREPARED:
+    for pattern, marker in PREPARED:
         name = pattern.format(size=size)
-        found = find_dir(name, "splits.json")
+        found = find_dir(name, marker)
         if found is None:
-            lines.append(f"{name:<15} NOT FOUND (would be prepared in {saved / name})")
+            old = find_dir(name, "shards")
+            if old is not None:
+                lines.append(f"{name:<15} only old shards at {old}: run `repack --size {size}`")
+            else:
+                lines.append(f"{name:<15} NOT FOUND (would be prepared in {saved / name})")
             continue
         where = "attached input"
         if found.is_relative_to(saved):
             where = "saved folder"
         elif found.is_relative_to(scratch_root()):
             where = "scratch"
-        shards = len(list((found / "shards").glob("shard-*.tar")))
-        extra = f", {shards} shards" if shards else ""
+        packs = len(list((found / "packs").glob("pack-*.jpg.npy")))
+        extra = f", {packs} packs" if packs else ""
         lines.append(f"{name:<15} {found}  ({where}{extra})")
     return "\n".join(lines)
 

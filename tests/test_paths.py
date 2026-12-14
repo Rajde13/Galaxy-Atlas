@@ -69,14 +69,14 @@ def test_where_report_names_each_dataset(roots):
     assert "galaxy10_128" in report and "NOT FOUND" in report
     mount = roots / "inputs" / "datasets" / "o" / "galaxy-atlas-data" / "data"
     gz = _prepared(mount / "gz_decals_128")
-    (gz / "shards").mkdir()
+    (gz / "packs").mkdir()
     for i in range(3):
-        (gz / "shards" / f"shard-{i:05d}.tar").write_bytes(b"")
+        (gz / "packs" / f"pack-{i:05d}.jpg.npy").write_bytes(b"")
     g10 = _prepared(roots / "saved" / "galaxy10_128")
     lines = paths.where_report(128).splitlines()
     gz_line = next(line for line in lines if line.startswith("gz_decals_128"))
     g10_line = next(line for line in lines if line.startswith("galaxy10_128"))
-    assert str(gz) in gz_line and "attached input" in gz_line and "3 shards" in gz_line
+    assert str(gz) in gz_line and "attached input" in gz_line and "3 packs" in gz_line
     assert str(g10) in g10_line and "saved folder" in g10_line
     assert any(line.startswith("input") and "datasets" in line for line in lines)
 
