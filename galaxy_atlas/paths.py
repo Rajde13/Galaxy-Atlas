@@ -15,7 +15,8 @@
   uint8 training arrays.
 - **Inputs** are read-only places where a prepared dataset may already be: Kaggle Datasets
   attached under ``/kaggle/input``, plus any folders in ``GALAXY_ATLAS_INPUTS``. They are
-  searched before anything is rebuilt.
+  searched before anything is rebuilt, up to ``INPUT_DEPTH`` folders deep, because Kaggle may
+  mount a dataset at ``/kaggle/input/<slug>/`` or deeper (e.g. ``.../<owner>/<slug>/``).
 
 Google Drive is a network mount and slow for random reads, so :func:`local_copy` copies a file
 from Drive to scratch before training reads it.
@@ -76,31 +77,84 @@ def scratch_root() -> Path:
     return _mk(data_root() / "scratch")
 
 
-def input_dirs() -> list[Path]:
-    """Read-only places to look for data first, then the saved and scratch folders."""
+INPUT_DEPTH = 7  # folders between an input root and the item (Kaggle may nest owner/slug/version)
+
+
+def input_roots() -> list[Path]:
+    """Read-only places that may hold prepared data: ``GALAXY_ATLAS_INPUTS``, then (on Kaggle)
+    ``/kaggle/input`` itself, so a dataset is found however deep Kaggle mounts it."""
     dirs = [Path(p) for p in os.environ.get("GALAXY_ATLAS_INPUTS", "").split(os.pathsep) if p]
     if platform() == "kaggle":
-        dirs.extend(sorted(Path("/kaggle/input").glob("*")))
-    return [*dirs, data_root(), scratch_root()]
+        dirs.append(Path("/kaggle/input"))
+    return dirs
+
+
+def _below(root: Path, name: str, max_depth: int) -> list[Path]:
+    """``root/name``, ``root/*/name``, ... with up to ``max_depth`` folders in between,
+    shallowest first (then alphabetical, so the result never depends on disk order)."""
+    if not root.is_dir():
+        return []
+    found: list[Path] = []
+    for depth in range(max_depth + 1):
+        found.extend(sorted(root.glob("/".join(["*"] * depth + [name]))))
+    return found
+
+
+def _search(name: str, saved_depth: int) -> list[Path]:
+    """Every path called ``name``: in the inputs (deep), then the saved and scratch folders
+    (shallow, ``saved_depth``: they hold runs and caches we must not wander into)."""
+    hits = [p for root in input_roots() for p in _below(root, name, INPUT_DEPTH)]
+    for root in (data_root(), scratch_root()):
+        hits.extend(_below(root, name, saved_depth))
+    return hits
 
 
 def find_file(name: str) -> Path | None:
-    """Look for ``name`` in every input dir (up to two levels deep) before downloading it."""
-    for d in input_dirs():
-        for candidate in (d / name, *d.glob(f"*/{name}"), *d.glob(f"*/*/{name}")):
-            if candidate.is_file():
-                return candidate
-    return None
+    """Look for the file ``name`` in the inputs, saved and scratch folders before downloading it."""
+    return next((p for p in _search(name, saved_depth=2) if p.is_file()), None)
+
+
+def find_dir(name: str, marker: str) -> Path | None:
+    """The first folder ``name`` that contains ``marker`` (e.g. a prepared dataset), or None."""
+    return next((p for p in _search(name, saved_depth=1) if (p / marker).exists()), None)
 
 
 def locate(name: str, marker: str) -> Path:
-    """The folder ``name`` that contains ``marker`` (e.g. a prepared dataset), searched in the
-    inputs first; if none exists yet, where it should be created in the saved folder."""
-    for d in input_dirs():
-        for candidate in (d / name, *d.glob(f"*/{name}")):
-            if (candidate / marker).exists():
-                return candidate
-    return data_root() / name
+    """The folder ``name`` that contains ``marker``, searched in the inputs first; if none
+    exists yet, where it should be created in the saved folder."""
+    return find_dir(name, marker) or data_root() / name
+
+
+PREPARED = ("galaxy10_{size}", "gz_decals_{size}")  # prepared dataset folders, marker splits.json
+
+
+def where_report(size: int = 128) -> str:
+    """What ``python -m galaxy_atlas where`` prints: platform, folders, attached inputs, and
+    where each prepared dataset was found. Cheap to run, so a CPU session can check that an
+    attached dataset is visible before any GPU time is spent."""
+    lines = [f"platform: {platform()}"]
+    for label, root in (("saved  ", data_root()), ("scratch", scratch_root())):
+        free = shutil.disk_usage(root).free / 1e9
+        lines.append(f"{label} {root}  ({free:.0f} GB free)")
+    for root in input_roots():
+        inside = sorted(p.name for p in root.glob("*")) if root.is_dir() else []
+        lines.append(f"input   {root}: {', '.join(inside) or 'nothing attached'}")
+    saved = data_root()
+    for pattern in PREPARED:
+        name = pattern.format(size=size)
+        found = find_dir(name, "splits.json")
+        if found is None:
+            lines.append(f"{name:<15} NOT FOUND (would be prepared in {saved / name})")
+            continue
+        where = "attached input"
+        if found.is_relative_to(saved):
+            where = "saved folder"
+        elif found.is_relative_to(scratch_root()):
+            where = "scratch"
+        shards = len(list((found / "shards").glob("shard-*.tar")))
+        extra = f", {shards} shards" if shards else ""
+        lines.append(f"{name:<15} {found}  ({where}{extra})")
+    return "\n".join(lines)
 
 
 def is_slow(path: str | Path) -> bool:

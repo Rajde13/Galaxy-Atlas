@@ -58,7 +58,8 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("report", help="write the results table from all saved results")
     p.add_argument("--out", default="docs/results.md")
 
-    sub.add_parser("where", help="show the platform and data root in use")
+    p = sub.add_parser("where", help="show the platform, folders, and where prepared data is")
+    p.add_argument("--size", type=int, default=128)
 
     args = parser.parse_args(argv)
 
@@ -117,14 +118,9 @@ def main(argv: list[str] | None = None) -> None:
 
         print(write(results_dir(), args.out, Path(args.out).with_suffix(".csv")))
     elif args.command == "where":
-        import shutil
+        from .paths import where_report
 
-        from .paths import data_root, platform, scratch_root
-
-        print(f"platform: {platform()}")
-        for label, root in (("saved  ", data_root()), ("scratch", scratch_root())):
-            free = shutil.disk_usage(root).free / 1e9
-            print(f"{label} {root}  ({free:.0f} GB free)")
+        print(where_report(args.size))
 
 
 if __name__ == "__main__":

@@ -25,6 +25,62 @@ def test_locate_prefers_an_attached_input(roots):
     assert paths.locate("galaxy10_128", "splits.json") == attached
 
 
+def _prepared(folder):
+    folder.mkdir(parents=True)
+    (folder / "splits.json").write_text("{}")
+    return folder
+
+
+@pytest.mark.parametrize(
+    "mount",
+    [
+        "galaxy-atlas-data/data",  # /kaggle/input/<slug>/data/...
+        "datasets/shalae45/galaxy-atlas-data/data",  # if Kaggle nests by owner
+        "datasets/shalae45/galaxy-atlas-data/versions/1/data",  # ... and by version
+    ],
+)
+def test_locate_finds_a_deeply_mounted_dataset(roots, mount):
+    attached = _prepared(roots / "inputs" / mount / "gz_decals_128")
+    assert paths.locate("gz_decals_128", "splits.json") == attached
+
+
+def test_locate_prefers_the_shallowest_match_and_ignores_unmarked_folders(roots):
+    _prepared(roots / "inputs" / "a" / "b" / "c" / "gz_decals_128")
+    (roots / "inputs" / "gz_decals_128").mkdir(parents=True)  # no splits.json: not prepared
+    shallow = _prepared(roots / "inputs" / "z" / "gz_decals_128")
+    assert paths.locate("gz_decals_128", "splits.json") == shallow
+
+
+def test_saved_folder_search_stays_shallow(roots):
+    # Prepared copies buried in runs/ must not be picked up as the dataset.
+    _prepared(roots / "saved" / "runs" / "a5_full_s0" / "gz_decals_128")
+    assert paths.find_dir("gz_decals_128", "splits.json") is None
+
+
+def test_find_file_searches_inputs_deeply(roots):
+    f = roots / "inputs" / "datasets" / "owner" / "slug" / "raw" / "Galaxy10_DECals.h5"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b"h5")
+    assert paths.find_file("Galaxy10_DECals.h5") == f
+
+
+def test_where_report_names_each_dataset(roots):
+    report = paths.where_report(128)
+    assert "galaxy10_128" in report and "NOT FOUND" in report
+    mount = roots / "inputs" / "datasets" / "o" / "galaxy-atlas-data" / "data"
+    gz = _prepared(mount / "gz_decals_128")
+    (gz / "shards").mkdir()
+    for i in range(3):
+        (gz / "shards" / f"shard-{i:05d}.tar").write_bytes(b"")
+    g10 = _prepared(roots / "saved" / "galaxy10_128")
+    lines = paths.where_report(128).splitlines()
+    gz_line = next(line for line in lines if line.startswith("gz_decals_128"))
+    g10_line = next(line for line in lines if line.startswith("galaxy10_128"))
+    assert str(gz) in gz_line and "attached input" in gz_line and "3 shards" in gz_line
+    assert str(g10) in g10_line and "saved folder" in g10_line
+    assert any(line.startswith("input") and "datasets" in line for line in lines)
+
+
 def test_galaxy10_loads_from_attached_input(roots):
     root = roots / "inputs" / "ds" / "galaxy10_32"
     root.mkdir(parents=True)
